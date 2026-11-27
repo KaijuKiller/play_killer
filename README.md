@@ -27,7 +27,7 @@ It never connects to a game store: you add your own installers and executables.
 
 ## Installing
 
-Download the files from the project's [GitHub Releases](https://github.com/OWNER/REPO/releases) page.
+Download the files from the project's [GitHub Releases](https://github.com/KaijuKiller/play_killer/releases) page.
 
 **Arch Linux package** (x86-64):
 
