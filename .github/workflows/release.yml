@@ -1,15 +1,20 @@
 name: Release
 
-# Push a tag like v0.5.0 (matching Cargo.toml's version) to build and publish a release.
+# Optional: builds and publishes a release for an existing tag. It only runs when started by
+# hand (Actions → Release → Run workflow), so releasing manually never triggers it. See RELEASING.md.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v0.5.0"
+        required: true
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag }}
   SDL3_BUILD_DEPS: >-
     cmake libudev-dev libxtst-dev libdbus-1-dev libpipewire-0.3-dev libxss-dev libxkbcommon-dev
     libdrm-dev libgbm-dev libwayland-dev wayland-protocols libdecor-0-dev libusb-1.0-0-dev
@@ -21,10 +26,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - name: Tag matches Cargo.toml version
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          test "v$v" = "$GITHUB_REF_NAME" || { echo "::error::tag $GITHUB_REF_NAME != Cargo.toml version $v"; exit 1; }
+          test "v$v" = "$TAG" || { echo "::error::tag $TAG != Cargo.toml version $v"; exit 1; }
       - name: System libraries
         run: sudo apt-get update && sudo apt-get install -y $SDL3_BUILD_DEPS
       - uses: dtolnay/rust-toolchain@stable
@@ -48,10 +55,12 @@ jobs:
     steps:
       - run: pacman -Syu --noconfirm --needed base-devel git rust sdl3
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - name: makepkg
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          ver=${GITHUB_REF_NAME#v}
+          ver=${TAG#v}
           repo=${GITHUB_REPOSITORY#*/}
           useradd -m builder
           mkdir -p /tmp/pkg
@@ -78,14 +87,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: PKGBUILD, checksums and release notes
         run: |
-          ver=${GITHUB_REF_NAME#v}
-          sum=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$GITHUB_REF_NAME.tar.gz" | sha256sum | cut -d' ' -f1)
+          ver=${TAG#v}
+          sum=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz" | sha256sum | cut -d' ' -f1)
           sed -e "s|^url=.*|url=\"https://github.com/$GITHUB_REPOSITORY\"|" \
               -e "s|^sha256sums=.*|sha256sums=('$sum')|" \
               packaging/arch/PKGBUILD > dist/PKGBUILD
@@ -95,5 +106,6 @@ jobs:
           cat notes.md
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag }}
           body_path: notes.md
           files: dist/*
