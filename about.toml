@@ -1,0 +1,40 @@
+# cargo-about configuration (used by scripts/third-party-licenses.sh)
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# Build-only crates (cc, cmake, sdl3-src…) aren't in the binary; SDL's C code that sdl3-src
+# compiles in is listed separately by scripts/third-party-licenses.sh.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# These crates contain hundreds of per-file license headers; point cargo-about at their
+# top-level license files instead.
+[ring.clarify]
+license = "Apache-2.0 AND ISC"
+[[ring.clarify.files]]
+path = "LICENSE-BoringSSL"
+license = "Apache-2.0"
+checksum = "005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d"
+[[ring.clarify.files]]
+path = "LICENSE-other-bits"
+license = "ISC"
+checksum = "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+
+[sdl2-sys.clarify]
+license = "Zlib"
+[[sdl2-sys.clarify.files]]
+path = "SDL/LICENSE.txt"
+license = "Zlib"
+checksum = "9928507f684c1965d07f2b6ef4b4723d5efc2f6b4ab731f743a413c51c319927"

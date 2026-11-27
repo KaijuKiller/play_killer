@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Headers SDL3 needs when it's built from source (its X11/Wayland/udev/etc. support is
+  # loaded at runtime, so these are build-time only).
+  SDL3_BUILD_DEPS: >-
+    cmake libudev-dev libxtst-dev libdbus-1-dev libpipewire-0.3-dev libxss-dev libxkbcommon-dev
+    libdrm-dev libgbm-dev libwayland-dev wayland-protocols libdecor-0-dev libusb-1.0-0-dev
+
+jobs:
+  check:
+    name: Format, lint, test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y $SDL3_BUILD_DEPS libsdl2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - name: Clippy (SDL3, default)
+        run: cargo clippy --locked --all-targets --features static-sdl -- -D warnings
+      - name: Clippy (no controller support)
+        run: cargo clippy --locked --no-default-features -- -D warnings
+      - name: Clippy (legacy SDL2 backend)
+        run: cargo clippy --locked --no-default-features --features controller-sdl2 -- -D warnings
+      - run: cargo test --locked --features static-sdl
+
+  msrv:
+    name: Minimum Rust version (1.88)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y $SDL3_BUILD_DEPS
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --features static-sdl
+
+  licenses:
+    name: Licenses & advisories
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources advisories
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: THIRD_PARTY_LICENSES.md is up to date
+        run: |
+          cargo install --locked cargo-about --features cli
+          cargo fetch --locked
+          scripts/third-party-licenses.sh
+          git diff --exit-code THIRD_PARTY_LICENSES.md || {
+            echo "::error::THIRD_PARTY_LICENSES.md is out of date — run scripts/third-party-licenses.sh and commit it"
+            exit 1
+          }

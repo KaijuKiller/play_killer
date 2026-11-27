@@ -1,0 +1,276 @@
+# play_killer
+
+A terminal game & application launcher for running Windows programs on Linux through **Wine** or **Proton**. It's written in Rust with [ratatui](https://ratatui.rs) + crossterm, and it has two UIs: a desktop UI and a 10-foot (TV) UI. You can drive it with the keyboard, the mouse, or a game controller (SDL3, including the 2026 Steam Controller).
+
+It works a bit like Heroic, but it never connects to a game store. You add your own installers and executables.
+
+## Features
+
+- **Library grid.** Each game shows its name next to an icon. You can switch to **game boxes** (cover art) in Options.
+- **Images through `imgcat`** (the iTerm2 inline-image protocol) when the terminal supports it: iTerm2, WezTerm, Konsole, mintty, Rio, Tabby…
+  If the `imgcat` program is installed, play_killer uses it to encode the images. Otherwise a built-in encoder writes the same protocol.
+  Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
+- **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
+  An installer runs in its own prefix. When it finishes, play_killer scans the prefix and asks which installed `.exe` the Play button should launch.
+- **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button and an **Uninstall** button.
+  Uninstall can also delete the prefix, but only for prefixes play_killer created. With SteamGridDB enabled there's also a **Customize Cover** button.
+- **⚙ Options** (the red gear button, top right):
+  - Default UI: Desktop / 10-foot. **F2** (or the controller's Back/Select button) switches between them any time.
+  - Library display: Icons + names / Game boxes
+  - Color theme: **Crimson** (red & black, the default), Ocean, Emerald, Amethyst, Amber, Mono
+  - Images: Auto / Force imgcat / ASCII art
+  - **Proton downloads**: turning it on adds a **↓ Proton** button next to Options. From there you can download GE-Proton, Wine-GE or Kron4ek Wine builds straight from GitHub releases. Progress bars appear in the library grid panel.
+  - **SteamGridDB covers**: turning it on adds **Customize Cover** to each game page (needs a free API key from steamgriddb.com → Preferences → API). You can browse covers and icons for a game and apply one.
+  - Controller on/off, default runner, rescan runners
+  - **Installed Wine/Proton…**: see and remove installed versions (see below)
+  - **Controls & presets…**: an emulator-style input mapping screen (see below)
+
+## Installing
+
+Download the files from the project's [GitHub Releases](https://github.com/OWNER/REPO/releases) page.
+
+**Arch Linux package** (x86-64):
+
+```bash
+sudo pacman -U play_killer-<version>-1-x86_64.pkg.tar.zst
+```
+
+It also installs a udev rule and the `uinput` module setting used for controller access and in-game remapping. Log out and back in once after the first install.
+
+**Portable build** (any x86-64 distro with glibc 2.39 or newer):
+
+```bash
+tar xzf play_killer-<version>-x86_64-portable.tar.gz
+```
+
+```bash
+cd play_killer-<version>-x86_64 && ./play_killer
+```
+
+SDL3 is built in. Run `./install.sh` to install it for your user, and `./install.sh --udev` once for controller access and remapping.
+
+**From source with the PKGBUILD** (x86-64 or aarch64): download `PKGBUILD` from the release and run `makepkg -si` in its folder. That build links Arch's `sdl3` package.
+
+To actually run games you also need Wine (`sudo pacman -S wine`) or a Proton build. You can download those from inside play_killer: turn on Options › Proton downloads.
+
+## Building
+
+Controller input uses **SDL3**. SDL3 is required for the 2nd-generation (2026) Steam Controller, and it also covers everything SDL2 handled.
+
+Link against the system SDL3:
+
+```bash
+sudo pacman -S sdl3        # Debian/Ubuntu 25.04+: libsdl3-dev · Fedora: SDL3-devel
+cargo build --release
+```
+
+Or build SDL3 from source and link it statically. This is a portable binary, and the build needs cmake plus the X11/udev headers:
+
+```bash
+cargo build --release --features static-sdl
+```
+
+Legacy SDL2 backend:
+
+```bash
+cargo build --release --no-default-features --features controller-sdl2
+```
+
+No controller support:
+
+```bash
+cargo build --release --no-default-features
+```
+
+SDL2 and SDL3 export the same C symbols, so a single binary contains one or the other. SDL3 is the default. On Arch, the `sdl2` package is itself `sdl2-compat` running on SDL3.
+
+### Controller permissions
+
+SDL reads Valve and Sony controllers directly through hidraw. That's how touchpads, rear paddles and the new Steam Controller's wireless dongle work. The Arch package installs `/usr/lib/udev/rules.d/70-play-killer-controllers.rules`, which grants this (and `/dev/uinput` access for in-game remapping) to the logged-in user. The portable build ships the same rule; install it with `./install.sh --udev`.
+
+## Controls
+
+| Action | Keyboard | Mouse | Controller |
+|---|---|---|---|
+| Move | arrows / hjkl, Tab | hover + scroll wheel | D-pad / left stick |
+| Open / press | Enter, Space | click (desktop UI: click to select, click again to open) | A, touchpad click |
+| Back | Esc | right click, ◀ Back | B |
+| Options | O | ⚙ Options | Start |
+| Proton downloads | P | ↓ Proton | Y |
+| Add game | A | + Add Game | — |
+| Edit game | E | — | X |
+| Search | / | / Search | — |
+| Customize cover | C | Customize Cover | — |
+| Switch tabs | ← → / [ ] | click tab | LB / RB |
+| Toggle 10-foot / desktop | F2, Ctrl+T | — | Back / Select |
+| Quick play (launch selected game) | F9 | — | (bind one, e.g. a rear paddle) |
+| Quit | Q, Ctrl+C | — | — |
+
+These are the defaults. Everything except Ctrl+C can be remapped in **Options › Controls & presets**.
+
+## In-game controller remapping (Options › Controls › *In-game*)
+
+play_killer can remap your controller **inside games**, a bit like Steam Input. You can give each game its own profile, and games without one use the **global default**. Open the editor from the **In-game** tab of the Controls screen, or with **Controller profile** on a game's page.
+
+**How it works:**
+- When you press Play, play_killer starts a small helper (`play_killer --mapper`). It reads your real controller through SDL3 and creates virtual devices with Linux **uinput**: a virtual **Xbox 360 controller**, a **keyboard** and a **mouse**.
+- The game only sees the virtual pad:
+  - `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` hides the real pad from SDL, Wine's winebus and Proton.
+  - Proton's direct HID access is turned off.
+  - Plain-Wine prefixes get `DisableHidraw` set once.
+- Rumble from the game is forwarded to your controller.
+- The helper and its devices disappear when the game exits.
+
+**What a profile can do:**
+- **Buttons:** every physical button can output gamepad buttons, keyboard keys, mouse buttons or the wheel. That includes the rear paddles, QAM/Misc, both trackpad clicks, and stick/grip touch.
+  - Outputs can be **combos** (e.g. Ctrl + S).
+  - Bindings can be **turbo** or **toggle**.
+  - A **shift-layer button** (e.g. a rear paddle) switches every button to an alternate set while held.
+- **Sticks:** each stick can drive the left or right virtual stick, the **mouse**, **4 keys** (WASD) or the scroll wheel. Deadzone, sensitivity, response curve and invert are adjustable.
+- **Triggers:** analog, or a soft-pull binding at an adjustable point plus a separate full-pull binding.
+- **Trackpads** (left and right): mouse, scroll wheel, right stick, or 4 directional regions.
+- **Gyro:** mouse or right-stick output.
+  - On always, while a button or trigger is held, toggled, or off while held (ratchet).
+  - Horizontal from yaw or roll, with separate horizontal and vertical speed, invert and deadzone.
+- **Templates:** Gamepad, Gamepad + gyro aim, Keyboard & mouse (WASD + mouse look + gyro aim on LT), Southpaw.
+
+**Toggles in the editor:**
+- **Remapping (all games)** turns the whole feature off.
+- **This profile: Disabled** lets one game use the raw controller.
+- **Virtual pad: Off** is for keyboard & mouse–only games, so the game sees no gamepad at all.
+
+The **Output preview** panel runs the profile live against your controller, so you can test it without starting a game.
+
+**Requirements:**
+- `/dev/uinput` access. The Arch package's udev rule grants it, and also loads the `uinput` module. For the portable build, run `./install.sh --udev`.
+- If the helper can't start, the game still launches with the real controller and play_killer tells you why.
+- Profiles are stored in `~/.config/play_killer/game_profiles/` (`default.json` plus one file per game).
+
+## Controls & presets (Options › Controls › *Launcher menu*)
+
+These are the controls for navigating play_killer itself; they're kept separate from in-game controls. The screen works like Dolphin's controller config. Every launcher command (Up/Down/Left/Right, Select, Back, Quick play, Options, Proton menu, Add, Search, Edit, Uninstall, Custom cover, tab/page navigation, UI toggle, Quit) has **2 keyboard slots and 3 controller slots**.
+
+- **Rebind:** select a cell and press Enter / A, or click it. Then press the key or controller input you want within 5 seconds. Esc or a click cancels.
+- **Clear:** Del / X on the cell, or right-click it.
+- If an input is already used by another command, it moves to the new command, and the toast tells you where it came from.
+- Cells flash green when their input is pressed, and the **live input** panel shows the controller name, the last input, the buttons being held, and finger positions on the touchpad.
+
+**Bindable controller inputs:**
+- face buttons, shoulders, triggers, both sticks (each direction) and stick clicks
+- D-pad, Back/Create, Start/Options, Guide/PS, and Misc (DualSense mic, Xbox Share)
+- **rear buttons / paddles P1–P4**: Steam Controller (2026) and Steam Deck R4/L4/R5/L5, DualSense Edge back buttons and Fn keys, Xbox Elite paddles, original Steam Controller grips
+- **touchpad** (DualSense / DualShock 4, or the left trackpad on the Steam Controller (2026) and Steam Deck): click (whole pad or split into left/right halves), tap, two-finger tap, and swipe up/down/left/right
+- **right trackpad** (Steam Controller (2026) and Steam Deck): click, tap, and swipe up/down/left/right. In the default preset, right-pad swipes page up/down and switch tabs.
+- QAM / Misc, plus capacitive stick touch and grip touch on Steam hardware (Misc 3–6)
+
+**Tuning, saved with each preset:**
+- stick deadzone, trigger threshold, and repeat delay/rate
+- touchpad click mode, swipe style (continuous *scroll* or one-shot *flick*), swipe distance, and taps on/off
+- whether SDL drives Steam Controller / Steam Deck directly (HIDAPI) or leaves them to Steam Input
+
+**Presets:**
+- Built-in: *Default*, *Nintendo layout* (A/B and X/Y swapped), *Rear buttons* (paddles bound to Quick play / Search / paging, split touchpad), and *Southpaw* (right stick navigates).
+- **Save as…** stores your current mapping as a named preset in `~/.config/play_killer/controls/`. **Presets ▾** loads one, **Delete preset** removes a custom one, and **Reset** reverts unsaved edits.
+- The mapping you're using is always kept in `~/.config/play_killer/controls.json`.
+
+On this screen the arrow keys, Enter, Esc, Tab and Del always work, even if you've remapped them, so a bad mapping can always be undone. Ctrl+C always quits.
+
+> In-game remapping and Steam Controllers / the Steam Deck need udev access to their HID devices (see *Controller permissions* above). If Steam is running with Steam Input enabled, Steam may hold the controller. Either close Steam or set *Steam Ctrl/Deck* to "Steam Input" and bind what Steam emulates.
+
+## Managing installed Wine & Proton
+
+The **Installed** tab lists every Wine and Proton build play_killer can use: system Wine, its own downloads, Steam's `compatibilitytools.d`, `steamapps/common`, Lutris and Heroic. Open it from **⚙ Options › Installed Wine/Proton…**, which works even with Proton downloads off, or as the last tab of the ↓ Proton screen. Each entry shows its type, where it came from, its size on disk, and how many games use it, with the full path and those games' names underneath.
+
+**CPU architecture:**
+- play_killer detects which CPU each build is made for, by reading its `wineserver`/`wine` binaries. Builds for this PC are listed first; builds for another CPU (e.g. an ARM64 Proton on an x86-64 PC) get their own red *"won't run on this PC"* section.
+- Downloads in the ↓ Proton menu are split the same way, and downloading a build for another CPU asks first.
+- Trying to launch or save a game with an incompatible build stops with a clear message instead of an "Exec format error". New games default to a compatible build.
+
+**Removing a build:** select it and press **Enter / X / Del**, or click it twice.
+- The confirmation defaults to *Cancel*, and lists any games that use the build. Those games will ask you to pick another runner.
+- Only builds directly inside a known runner folder can be removed: play_killer's own, Steam's `compatibilitytools.d`, Lutris or Heroic. A symlinked build only loses its link.
+- System Wine (remove it with pacman) and Valve's Steam-managed Proton (uninstall it in Steam) are shown but locked.
+- A build that a running game or installer is using can't be removed until it stops.
+
+## Troubleshooting launches
+
+Before starting a game or installer, play_killer checks the setup. If something will certainly fail, it stops and explains what's wrong and the exact fix. It checks for:
+- **Program file:** a missing or unreadable file, or one that isn't a Windows program (no `MZ` header).
+- **Runner:** a Wine binary or `proton` script that isn't executable, `python3` missing for Proton, an incomplete Proton download, or Valve's Steam-only Proton builds.
+- **Prefix ownership:** a prefix owned by another user, usually after using `sudo`. The fix is `sudo chown -R $USER: <prefix>`.
+- **Prefix permissions:** a prefix or parent folder you can't write to.
+- **Filesystem:** a prefix on FAT/exFAT/NTFS (Wine needs a Linux filesystem), or a game, runner or prefix on a `noexec` mount.
+- **Prefix type:** a prefix created by Proton but launched with plain Wine, or the reverse.
+- **Session:** no graphical session (`DISPLAY` / `WAYLAND_DISPLAY` unset).
+
+**"Exec format error" from Proton or Wine:** the kernel refused to run one of the runner's files. play_killer reads the file name from the log and checks what the file is:
+- If it's a **32-bit Linux program**, your kernel has 32-bit support (IA32 emulation) turned off. play_killer also tests for this before launching, using a tiny built-in 32-bit program. You can re-enable it with the `ia32_emulation=1` boot option, or remove `ia32_emulation=0`. Or use a WoW64 build that doesn't need it: Arch's `wine` package, or a Kron4ek `…-wow64` build.
+- If it's an **empty or damaged file**, delete the runner and download it again.
+
+**Wine stuck on "updating the configuration" / creating the prefix:**
+- For a new plain-Wine prefix, play_killer first runs `wineboot --init` as its own step with a 4-minute limit, shown in the library's progress area. It skips the Wine Mono/Gecko download prompts, which can hide behind that window and look like a hang. Wine offers them again if a program actually needs them.
+- If setup doesn't finish in time, play_killer stops it and runs `wineserver -k`, then explains what to try.
+- **Ctrl+K** stops a running installer or prefix setup. A running game's **PLAY** button becomes **■ STOP**.
+
+**GE-Proton exiting immediately with code 1:** GE-Proton's launcher needs the Python module `filelock`, which Arch doesn't install by default (`python-filelock`). If it's missing, play_killer now supplies a small built-in replacement through `PYTHONPATH` automatically. Installing `python-filelock` works too.
+
+**When it fails anyway:**
+- If a game or installer exits with an error within 30 seconds, play_killer reads its log and explains the likely cause. It recognises a missing Python module, an ownership problem, a wineserver version mismatch, a broken prefix, a wrong EXE architecture, missing (32-bit) libraries, no display, Vulkan problems and permission errors. The last log lines are shown too.
+- **View last log** on a game's page shows the end of its log any time.
+- Every log starts with a header listing the exact command, working directory, environment and runner. That makes problems easy to reproduce in a terminal or to report.
+
+## Where things are stored
+
+| What | Where |
+|---|---|
+| Settings, library, controls | `~/.config/play_killer/{settings,library,controls}.json` |
+| Control presets | `~/.config/play_killer/controls/*.json` |
+| In-game profiles | `~/.config/play_killer/game_profiles/*.json` |
+| Mapper log | `~/.local/share/play_killer/logs/mapper.log` |
+| Downloaded runners | `~/.local/share/play_killer/runners/{proton,wine}/` |
+| Prefixes | `~/.local/share/play_killer/prefixes/<game>/` |
+| Covers & icons | `~/.local/share/play_killer/{covers,icons}/` |
+| Game logs (stdout/stderr) | `~/.local/share/play_killer/logs/<game>.log` |
+
+**Portable mode:** if a folder named `play_killer_data` sits next to the `play_killer` executable, everything is stored inside it (the portable download ships with one).
+
+Other environment variables:
+- `PLAY_KILLER_PREFIX_TIMEOUT=<seconds>` changes the 4-minute limit for creating a Wine prefix.
+- `PLAY_KILLER_MAPPER_EXE=<path>` uses another binary as the in-game remapping helper (for testing).
+
+Set `PLAY_KILLER_HOME=/some/dir` to keep all of this in one folder instead. `PLAY_KILLER_IMGCAT=1` or `0` forces image support detection on or off.
+
+Runners are also picked up from system `wine`, Steam (`compatibilitytools.d`, `steamapps/common/Proton*`), Lutris, and Heroic's tool folders.
+
+## How launching works
+
+- **Wine:** `WINEPREFIX=<prefix> <wine> game.exe [args]`
+- **Proton:** `STEAM_COMPAT_DATA_PATH=<prefix> STEAM_COMPAT_CLIENT_INSTALL_PATH=<steam dir> <proton>/proton run game.exe [args]`
+- `.msi` files are run through `msiexec /i`.
+
+## Development
+
+```bash
+cargo test --features static-sdl
+```
+
+```bash
+cargo clippy --all-targets --features static-sdl -- -D warnings
+```
+
+```bash
+cargo deny check
+```
+
+`cargo deny check` verifies that every dependency's license is on the allow-list in `deny.toml`, and that none has a known security advisory.
+
+`scripts/package-portable.sh` builds the portable tarball from a release build. The GitHub workflows in `.github/workflows/` run the checks on every push, and on a `v*` tag they build and publish the release files.
+
+## License
+
+play_killer is released under the [MIT License](LICENSE).
+
+Release binaries include third-party code under permissive licenses: Rust crates, plus SDL3 and liblzma, which are compiled into the portable build. The full texts are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); regenerate it with `scripts/third-party-licenses.sh`.
+
+play_killer is an independent project. It isn't affiliated with or endorsed by Valve, Steam, the Wine project, GloriousEggroll, SteamGridDB, Lutris or Heroic. Their names are used only to describe compatibility. play_killer doesn't include or redistribute Wine, Proton or any game; it downloads runners from their official release pages when you ask it to.
+

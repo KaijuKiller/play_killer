@@ -1,0 +1,3483 @@
+//! Rendering. Every clickable element registers a `Hit` so the mouse works everywhere.
+
+use crate::app::*;
+use crate::config::DisplayStyle;
+use crate::controls::{self, Bind, KEY_SLOTS};
+use crate::downloads::{self, Job, Stage, SOURCES};
+use crate::images::Placement;
+use crate::library;
+use crate::sgdb::ImageKind;
+use crate::theme::{Theme, OPTIONS_RED};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Gauge, Paragraph, Wrap};
+use ratatui::Frame;
+use std::path::PathBuf;
+
+const BOLD: Modifier = Modifier::BOLD;
+
+pub fn header_height(app: &App) -> u16 {
+    if app.tenfoot() {
+        3
+    } else {
+        1
+    }
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    app.hits.clear();
+    app.placements.clear();
+    app.modal_hits_from = usize::MAX;
+    let area = f.area();
+    let t = app.theme;
+    rw(f, Block::new().style(Style::new().bg(t.bg).fg(t.fg)), area);
+    let occ = app.modal.as_ref().map(|m| modal_rect(app, m, area));
+    app.occluder = occ;
+
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(header_height(app)),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    draw_header(f, app, header);
+    match app.screen {
+        Screen::Library => draw_library(f, app, body),
+        Screen::Details => draw_details(f, app, body),
+        Screen::Form => draw_form(f, app, body),
+        Screen::Proton => draw_proton(f, app, body),
+        Screen::Covers => draw_covers(f, app, body),
+        Screen::Controls => draw_controls(f, app, body),
+    }
+    draw_footer(f, app, footer);
+
+    if app.modal.is_some() {
+        app.modal_hits_from = app.hits.len();
+        draw_modal(f, app, area);
+    }
+}
+
+// ------------------------------------------------------------------ small helpers
+
+fn fill(f: &mut Frame, rect: Rect, style: Style) {
+    rw(f, Clear, rect);
+    rw(f, Block::new().style(style), rect);
+}
+
+fn panel<'a>(t: &Theme, title: String) -> Block<'a> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(t.border))
+        .title(Span::styled(
+            title,
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ))
+        .style(Style::new().bg(t.bg).fg(t.fg))
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width);
+    let h = h.min(area.height);
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+fn truncate_left(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else if max <= 1 {
+        "…".into()
+    } else {
+        let tail: String = s.chars().skip(n - (max - 1)).collect();
+        format!("…{}", tail)
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else if max <= 1 {
+        "…".into()
+    } else {
+        format!("{}…", s.chars().take(max - 1).collect::<String>())
+    }
+}
+
+/// A bordered rectangular button with its label centred.
+fn button_block(f: &mut Frame, rect: Rect, label: &str, style: Style, focused: bool, t: &Theme) {
+    let border = if focused {
+        Style::new().fg(t.fg).add_modifier(BOLD)
+    } else {
+        Style::new().fg(t.border)
+    };
+    let block = Block::bordered()
+        .border_type(if focused {
+            BorderType::Thick
+        } else {
+            BorderType::Plain
+        })
+        .border_style(border)
+        .style(style);
+    let inner = block.inner(rect);
+    rw(f, block, rect);
+    if inner.height == 0 {
+        return;
+    }
+    let y = inner.y + (inner.height - 1) / 2;
+    rw(
+        f,
+        Paragraph::new(Span::styled(label.to_string(), style)).alignment(Alignment::Center),
+        Rect::new(inner.x, y, inner.width, 1),
+    );
+}
+
+// ------------------------------------------------------------------ pictures
+
+/// Draws an image: inline via imgcat when supported, else ASCII art, else a generated placeholder.
+fn draw_picture(
+    f: &mut Frame,
+    app: &mut App,
+    rect: Rect,
+    path: Option<PathBuf>,
+    title: &str,
+    boxed: bool,
+) {
+    if rect.width < 2 || rect.height < 1 {
+        return;
+    }
+    let t = app.theme;
+    // Image cells always use the plain background so selection changes never repaint over an image.
+    fill(f, rect, Style::new().bg(t.bg));
+    if let Some(p) = path.filter(|p| p.is_file()) {
+        let occluded = app.occluder.map(|o| o.intersects(rect)).unwrap_or(false);
+        if app.images.is_inline()
+            && !occluded
+            && app.images.prepare_inline(&p, rect.width, rect.height)
+        {
+            app.placements.push(Placement { rect, path: p });
+            return;
+        }
+        if let Some(lines) = app.images.ascii(&p, rect.width, rect.height) {
+            rw(f, Paragraph::new(lines).style(Style::new().bg(t.bg)), rect);
+            return;
+        }
+    }
+    let art = placeholder_art(title, rect.width, rect.height, &t, boxed);
+    rw(f, Paragraph::new(art).style(Style::new().bg(t.bg)), rect);
+}
+
+/// ASCII-art placeholder: a framed box with the game's initials (and a gamepad on boxes).
+fn placeholder_art(name: &str, w: u16, h: u16, t: &Theme, boxed: bool) -> Vec<Line<'static>> {
+    let (w, h) = (w as usize, h as usize);
+    let ini = library::initials(name);
+    let accent = Style::new().fg(t.accent).add_modifier(BOLD);
+    let border = Style::new().fg(t.border);
+    if w < 4 || h < 3 {
+        return vec![Line::from(Span::styled(
+            format!("{:^w$}", ini, w = w),
+            accent,
+        ))];
+    }
+    let iw = w - 2;
+    let mut rows: Vec<(String, Style)> = vec![(String::new(), Style::new()); h - 2];
+    let center = |s: &str| format!("{:^iw$}", truncate(s, iw), iw = iw);
+    let mid = (h - 2) / 2;
+    if boxed && h >= 10 && iw >= 11 {
+        let pad = [" _______ ", "/ o   + \\", "\\_______/"];
+        let top = mid.saturating_sub(4);
+        for (k, l) in pad.iter().enumerate() {
+            if top + k < rows.len() {
+                rows[top + k] = (center(l), Style::new().fg(t.dim));
+            }
+        }
+        rows[mid] = (center(&ini), accent);
+        // wrap the name under the initials
+        let mut line = String::new();
+        let mut r = mid + 2;
+        for word in name.split_whitespace() {
+            if !line.is_empty()
+                && line.chars().count() + 1 + word.chars().count() > iw.saturating_sub(2)
+            {
+                if r < rows.len() {
+                    rows[r] = (center(&line), Style::new().fg(t.fg));
+                }
+                r += 1;
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        if !line.is_empty() && r < rows.len() {
+            rows[r] = (center(&line), Style::new().fg(t.fg));
+        }
+    } else {
+        rows[mid] = (center(&ini), accent);
+    }
+    let mut out = Vec::with_capacity(h);
+    out.push(Line::from(Span::styled(
+        format!("+{}+", "-".repeat(iw)),
+        border,
+    )));
+    for (s, st) in rows {
+        let s = if s.is_empty() { " ".repeat(iw) } else { s };
+        out.push(Line::from(vec![
+            Span::styled("|", border),
+            Span::styled(s, st),
+            Span::styled("|", border),
+        ]));
+    }
+    out.push(Line::from(Span::styled(
+        format!("+{}+", "-".repeat(iw)),
+        border,
+    )));
+    out
+}
+
+// ------------------------------------------------------------------ header & footer
+
+fn top_label(app: &App, h: Hit) -> String {
+    match h {
+        Hit::TopSearch => {
+            if app.searching {
+                format!(" Search: {}▏ ", app.filter)
+            } else if !app.filter.is_empty() {
+                format!(" Search: {} ", app.filter)
+            } else {
+                " / Search ".into()
+            }
+        }
+        Hit::TopAdd => " + Add Game ".into(),
+        Hit::TopProton => " ↓ Proton ".into(),
+        Hit::TopOptions => " ⚙ Options ".into(),
+        _ => String::new(),
+    }
+}
+
+fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    rw(f, Block::new().style(Style::new().bg(t.surface)), area);
+    let mid_y = area.y + area.height / 2;
+    let mut x = area.x + 1;
+
+    if app.screen != Screen::Library {
+        let label = if ten { "  ◀ BACK  " } else { " ◀ Back " };
+        let w = label.chars().count() as u16 + if ten { 2 } else { 0 };
+        let r = Rect::new(x, area.y, w, area.height);
+        if ten {
+            button_block(
+                f,
+                r,
+                label.trim(),
+                Style::new().bg(t.surface).fg(t.fg),
+                false,
+                &t,
+            );
+        } else {
+            rw(
+                f,
+                Paragraph::new(Span::styled(label, Style::new().bg(t.select_bg).fg(t.fg))),
+                r,
+            );
+        }
+        app.hits.push((r, Hit::Back));
+        x += w + 2;
+    }
+
+    let title: Vec<Span> = if ten {
+        vec![
+            Span::styled("P L A Y", Style::new().fg(t.accent).add_modifier(BOLD)),
+            Span::styled(" _ K I L L E R", Style::new().fg(t.fg).add_modifier(BOLD)),
+        ]
+    } else {
+        vec![
+            Span::styled("PLAY", Style::new().fg(t.accent).add_modifier(BOLD)),
+            Span::styled("_KILLER", Style::new().fg(t.fg).add_modifier(BOLD)),
+        ]
+    };
+    let sub = match app.screen {
+        Screen::Library => "",
+        Screen::Details => "  ›  Game",
+        Screen::Form => "  ›  Add / Edit",
+        Screen::Proton => "  ›  Wine & Proton",
+        Screen::Covers => "  ›  Customize Cover",
+        Screen::Controls => "  ›  Options  ›  Controls",
+    };
+    let mut spans = title;
+    spans.push(Span::styled(sub, Style::new().fg(t.dim)));
+    let title_line = Line::from(spans);
+    let tw = title_line.width() as u16;
+    rw(
+        f,
+        Paragraph::new(title_line),
+        Rect::new(x, mid_y, tw.min(area.right().saturating_sub(x)), 1),
+    );
+
+    // Right-aligned buttons; Options (red, with a gear) is always the top-right one.
+    let btns = app.top_buttons();
+    let labels: Vec<String> = btns.iter().map(|h| top_label(app, *h)).collect();
+    let extra = if ten { 2 } else { 0 };
+    let total: u16 = labels
+        .iter()
+        .map(|l| Span::raw(l.as_str()).width() as u16 + extra + 1)
+        .sum();
+    let mut bx = area.right().saturating_sub(total + 1).max(x + tw + 1);
+    for (i, (h, label)) in btns.iter().zip(labels).enumerate() {
+        let focused =
+            app.screen == Screen::Library && app.top_focus == Some(i) && app.modal.is_none();
+        let base = match h {
+            Hit::TopOptions => Style::new()
+                .bg(OPTIONS_RED)
+                .fg(Color::White)
+                .add_modifier(BOLD),
+            Hit::TopProton => Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD),
+            Hit::TopSearch if app.searching => Style::new().bg(t.select_bg).fg(t.fg),
+            _ => Style::new().bg(t.bg).fg(t.fg),
+        };
+        let style = if focused {
+            if *h == Hit::TopOptions {
+                Style::new()
+                    .bg(Color::White)
+                    .fg(OPTIONS_RED)
+                    .add_modifier(BOLD)
+            } else {
+                Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+            }
+        } else {
+            base
+        };
+        let w = Span::raw(label.as_str()).width() as u16 + extra;
+        if bx + w > area.right() {
+            break;
+        }
+        let r = Rect::new(bx, area.y, w, area.height);
+        if ten {
+            button_block(f, r, label.trim(), style, focused, &t);
+        } else {
+            rw(f, Paragraph::new(Span::styled(label, style)), r);
+        }
+        app.hits.push((r, *h));
+        bx += w + 1;
+    }
+}
+
+fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    rw(f, Block::new().style(Style::new().bg(t.surface)), area);
+    if let Some((msg, _, err)) = &app.toast {
+        let st = if *err {
+            Style::new().fg(t.danger).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.accent).add_modifier(BOLD)
+        };
+        rw(
+            f,
+            Paragraph::new(Span::styled(format!(" {}", msg), st)),
+            area,
+        );
+        return;
+    }
+    let ten = app.tenfoot();
+    let hints: Vec<(&str, &str)> = match (&app.modal, app.screen) {
+        (Some(Modal::Options), _) => {
+            if ten {
+                vec![("(A)/◀▶", "Change"), ("(B)", "Close")]
+            } else {
+                vec![("↑↓", "Move"), ("←→/Enter", "Change"), ("Esc", "Close")]
+            }
+        }
+        (Some(Modal::FilePicker(fp)), _) => {
+            let mut v = vec![
+                ("↑↓", "Move"),
+                ("Enter", "Open/Choose"),
+                ("←/Bksp", "Up a folder"),
+                ("~", "Home"),
+                ("Esc", "Cancel"),
+            ];
+            if fp.dirs_only {
+                v.insert(2, (".", "Use this folder"));
+            }
+            v
+        }
+        (Some(Modal::TextEdit { .. }), _) => {
+            vec![("Enter", "OK"), ("Ctrl+U", "Clear"), ("Esc", "Cancel")]
+        }
+        (Some(Modal::OutPick { .. }), _) => vec![
+            ("type", "Filter"),
+            ("↑↓", "Move"),
+            ("Tab/(X)", "Add to combo"),
+            ("Enter", "Apply"),
+            ("Esc", "Cancel"),
+        ],
+        (Some(Modal::PresetPick { .. }), _) => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Load"),
+            ("X/Del", "Delete"),
+            ("Esc", "Cancel"),
+        ],
+        (Some(_), _) => vec![("←→", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")],
+        (None, Screen::Library) if ten => vec![
+            ("(A)", "Open"),
+            ("(X)", "Edit"),
+            ("(Y)", "Proton"),
+            ("(Start)", "Options"),
+            ("(Back)", "Desktop UI"),
+        ],
+        (None, Screen::Library) => vec![
+            ("←↑↓→", "Move"),
+            ("Enter", "Open"),
+            ("A", "Add"),
+            ("/", "Search"),
+            ("E", "Edit"),
+            ("O", "Options"),
+            ("P", "Proton"),
+            ("F2", "10-foot UI"),
+            ("Q", "Quit"),
+        ],
+        (None, Screen::Details) if ten => vec![
+            ("(A)", "Select"),
+            ("(B)", "Back"),
+            ("(X)", "Edit"),
+            ("(Back)", "Desktop UI"),
+        ],
+        (None, Screen::Details) => vec![
+            ("↑↓", "Buttons"),
+            ("Enter", "Press"),
+            ("E", "Edit"),
+            ("C", "Cover"),
+            ("Esc", "Back"),
+            ("F2", "10-foot UI"),
+        ],
+        (None, Screen::Form) => vec![
+            ("↑↓/Tab", "Field"),
+            ("Enter", "Browse/Activate"),
+            ("←→", "Change"),
+            ("Ctrl+U", "Clear"),
+            ("Esc", "Cancel"),
+        ],
+        (None, Screen::Proton) if app.proton.tab == INSTALLED_TAB && ten => {
+            vec![("(LB)/(RB)", "Tab"), ("(A)/(X)", "Remove"), ("(B)", "Back")]
+        }
+        (None, Screen::Proton) if app.proton.tab == INSTALLED_TAB => vec![
+            ("←→", "Tab"),
+            ("↑↓", "Move"),
+            ("Enter/X/Del", "Remove"),
+            ("R", "Rescan"),
+            ("Esc", "Back"),
+        ],
+        (None, Screen::Proton) if ten => vec![
+            ("(LB)/(RB)", "Source"),
+            ("(A)", "Download"),
+            ("(X)", "Delete"),
+            ("(B)", "Back"),
+        ],
+        (None, Screen::Proton) => vec![
+            ("←→", "Source"),
+            ("↑↓", "Move"),
+            ("Enter", "Download"),
+            ("X", "Delete"),
+            ("R", "Refresh"),
+            ("Esc", "Back"),
+        ],
+        (None, Screen::Controls) if app.ctl_tab == 1 && ten => vec![
+            ("(A)", "Change"),
+            ("(X)", "Clear"),
+            ("(LB)/(RB)", "Menu tab"),
+            ("(B)", "Back"),
+        ],
+        (None, Screen::Controls) if app.ctl_tab == 1 => vec![
+            ("↑↓←→", "Move"),
+            ("Enter", "Change / pick output"),
+            ("Del", "Clear"),
+            ("Tab", "Section"),
+            ("[ ]", "Menu tab"),
+            ("Esc", "Back"),
+        ],
+        (None, Screen::Controls) if app.capture.is_some() => vec![("Esc / click", "Cancel")],
+        (None, Screen::Controls) if ten => vec![
+            ("(A)", "Rebind / change"),
+            ("(X)", "Clear"),
+            ("(LB)/(RB)", "Section"),
+            ("(B)", "Back"),
+        ],
+        (None, Screen::Controls) => vec![
+            ("↑↓←→", "Move"),
+            ("Enter/click", "Rebind"),
+            ("Del/right-click", "Clear"),
+            ("Tab", "Section"),
+            ("←→", "Adjust setting"),
+            ("Esc", "Back"),
+        ],
+        (None, Screen::Covers) => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Choose"),
+            ("Tab", "Covers/Icons"),
+            ("/", "Search"),
+            ("Esc", "Back"),
+        ],
+    };
+    let mut spans = vec![Span::raw(" ")];
+    for (k, d) in hints {
+        spans.push(Span::styled(
+            k,
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+        spans.push(Span::styled(format!(" {}   ", d), Style::new().fg(t.dim)));
+    }
+    let running = app.running.len();
+    if running > 0 {
+        spans.push(Span::styled(
+            format!("● {} running", running),
+            Style::new().fg(t.ok),
+        ));
+    }
+    rw(f, Paragraph::new(Line::from(spans)), area);
+}
+
+// ------------------------------------------------------------------ library grid
+
+fn tile_size(app: &App) -> (u16, u16) {
+    match (app.tenfoot(), app.display_style()) {
+        (false, DisplayStyle::Icons) => (34, 6),
+        (true, DisplayStyle::Icons) => (50, 11),
+        (false, DisplayStyle::Boxes) => (22, 17),
+        (true, DisplayStyle::Boxes) => (32, 26),
+    }
+}
+
+fn draw_library(f: &mut Frame, app: &mut App, body: Rect) {
+    let t = app.theme;
+    let vis = app.visible();
+    let title = if app.filter.is_empty() {
+        format!(" Library · {} ", vis.len())
+    } else {
+        format!(
+            " Library · {} of {} match \"{}\" ",
+            vis.len(),
+            app.library.games.len(),
+            app.filter
+        )
+    };
+    let block = panel(&t, title);
+    let inner = block.inner(body);
+    rw(f, block, body);
+
+    let jobs: Vec<Job> = app
+        .jobs
+        .iter()
+        .filter_map(|j| j.lock().ok().map(|g| g.clone()))
+        .collect();
+    let prog_h = progress_height(app, &jobs);
+    let [grid_area, prog_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(prog_h)]).areas(inner);
+    draw_grid(f, app, grid_area, &vis);
+    if prog_h > 0 {
+        draw_progress(f, app, prog_area, &jobs);
+    }
+}
+
+fn progress_height(app: &App, jobs: &[Job]) -> u16 {
+    let n = jobs.len() + app.installing.is_some() as usize + app.busy.len();
+    if n == 0 {
+        0
+    } else {
+        n as u16 * if app.tenfoot() { 3 } else { 1 } + 1
+    }
+}
+
+/// Download / installer progress bars (shown at the bottom of the grid panel).
+fn draw_progress(f: &mut Frame, app: &mut App, area: Rect, jobs: &[Job]) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let per = if ten { 3 } else { 1 };
+    rw(
+        f,
+        Paragraph::new(Span::styled(
+            format!("{} Downloads & installs ", "─".repeat(2)),
+            Style::new().fg(t.dim),
+        )),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    let mut y = area.y + 1;
+    let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let si = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() / 100)
+        .unwrap_or(0) as usize)
+        % spin.len();
+    let mut busy: Vec<(String, String, std::time::Instant)> = app
+        .busy
+        .iter()
+        .map(|(id, (l, at))| (id.clone(), l.clone(), *at))
+        .collect();
+    busy.sort_by_key(|b| b.2);
+    for (id, label, at) in busy {
+        let name = app
+            .library
+            .get(&id)
+            .map(|g| g.name.clone())
+            .or_else(|| app.installing.clone())
+            .unwrap_or_default();
+        let e = at.elapsed().as_secs();
+        let limit = crate::app::prefix_init_timeout().as_secs();
+        let text = format!(
+            " {} {} for {} — {}:{:02} (gives up after {}:{:02}) · Ctrl+K stops",
+            spin[si],
+            label,
+            name,
+            e / 60,
+            e % 60,
+            limit / 60,
+            limit % 60
+        );
+        let r = Rect::new(area.x, y, area.width, per);
+        let p = Paragraph::new(Span::styled(
+            text,
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+        if ten {
+            rw(
+                f,
+                p.block(Block::bordered().border_style(Style::new().fg(t.border))),
+                r,
+            );
+        } else {
+            rw(f, p, r);
+        }
+        y += per;
+    }
+    if let Some(name) = &app.installing {
+        let text = format!(
+            " {} Installer running for {} — finish the setup window, then pick the game's .exe · Ctrl+K stops it",
+            spin[si], name
+        );
+        let r = Rect::new(area.x, y, area.width, per);
+        let p = Paragraph::new(Span::styled(
+            text,
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+        if ten {
+            rw(
+                f,
+                p.block(Block::bordered().border_style(Style::new().fg(t.border))),
+                r,
+            );
+        } else {
+            rw(f, p, r);
+        }
+        y += per;
+    }
+    for j in jobs {
+        if y + per > area.bottom() {
+            break;
+        }
+        let pct = j.ratio() * 100.0;
+        let (label, color) = match &j.stage {
+            Stage::Downloading => (
+                format!(
+                    "Downloading {}  {:.0}%  ({} / {})",
+                    j.label,
+                    pct,
+                    downloads::human_size(j.done),
+                    downloads::human_size(j.total)
+                ),
+                t.accent,
+            ),
+            Stage::Extracting => (format!("Extracting {}  {:.0}%", j.label, pct), t.accent),
+            Stage::Done => (format!("✓ {} installed", j.label), t.ok),
+            Stage::Failed(e) => (format!("✗ {} failed: {}", j.label, e), t.danger),
+        };
+        let mut g = Gauge::default()
+            .ratio(j.ratio())
+            .label(Span::styled(
+                label,
+                Style::new().fg(t.fg).add_modifier(BOLD),
+            ))
+            .gauge_style(Style::new().fg(color).bg(t.surface))
+            .use_unicode(true);
+        if ten {
+            g = g.block(Block::bordered().border_style(Style::new().fg(t.border)));
+        }
+        rw(f, g, Rect::new(area.x, y, area.width, per));
+        y += per;
+    }
+}
+
+fn draw_grid(f: &mut Frame, app: &mut App, area: Rect, vis: &[usize]) {
+    let t = app.theme;
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    if vis.is_empty() {
+        let msg = if app.library.games.is_empty() {
+            vec![
+                Line::from(Span::styled(
+                    "Your library is empty",
+                    Style::new().fg(t.fg).add_modifier(BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Press A (or click + Add Game) to add a Windows game, app or installer.",
+                    Style::new().fg(t.dim),
+                )),
+                Line::from(Span::styled(
+                    if app.runners.is_empty() {
+                        "No Wine/Proton found yet — install wine, or enable Proton downloads in ⚙ Options."
+                    } else {
+                        ""
+                    },
+                    Style::new().fg(t.danger),
+                )),
+            ]
+        } else {
+            vec![Line::from(Span::styled(
+                "No games match your search (Esc clears it)",
+                Style::new().fg(t.dim),
+            ))]
+        };
+        let r = centered(area, area.width, 5);
+        rw(
+            f,
+            Paragraph::new(msg)
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            r,
+        );
+        return;
+    }
+    let (tw, th) = tile_size(app);
+    let cols = (area.width / tw).max(1) as usize;
+    let tile_w = area.width / cols as u16;
+    let th = th.min(area.height);
+    let rows_vis = (area.height / th).max(1) as usize;
+    app.grid_cols = cols;
+    app.grid_rows_vis = rows_vis;
+    let sel = app.sel.min(vis.len() - 1);
+    let sel_row = sel / cols;
+    if sel_row < app.grid_scroll {
+        app.grid_scroll = sel_row;
+    } else if sel_row >= app.grid_scroll + rows_vis {
+        app.grid_scroll = sel_row + 1 - rows_vis;
+    }
+    let total_rows = vis.len().div_ceil(cols);
+    app.grid_scroll = app.grid_scroll.min(total_rows.saturating_sub(rows_vis));
+
+    for r in 0..rows_vis {
+        for c in 0..cols {
+            let idx = (app.grid_scroll + r) * cols + c;
+            if idx >= vis.len() {
+                break;
+            }
+            let rect = Rect::new(
+                area.x + c as u16 * tile_w,
+                area.y + r as u16 * th,
+                tile_w,
+                th,
+            );
+            let selected = idx == sel && app.top_focus.is_none() && app.screen == Screen::Library;
+            draw_tile(f, app, rect, vis[idx], selected);
+            app.hits.push((rect, Hit::Tile(idx)));
+        }
+    }
+    if total_rows > rows_vis {
+        let more_up = app.grid_scroll > 0;
+        let more_down = app.grid_scroll + rows_vis < total_rows;
+        let s = format!(
+            "{}{} row {}/{}",
+            if more_up { "▲" } else { " " },
+            if more_down { "▼" } else { " " },
+            sel_row + 1,
+            total_rows
+        );
+        let w = s.chars().count() as u16;
+        rw(
+            f,
+            Paragraph::new(Span::styled(s, Style::new().fg(t.dim))),
+            Rect::new(
+                area.right().saturating_sub(w),
+                area.bottom().saturating_sub(1),
+                w,
+                1,
+            ),
+        );
+    }
+}
+
+fn draw_tile(f: &mut Frame, app: &mut App, rect: Rect, gi: usize, selected: bool) {
+    let g = app.library.games[gi].clone();
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let running = app.running.contains_key(&g.id);
+    let r = Rect {
+        width: rect.width.saturating_sub(1),
+        ..rect
+    };
+    let (bt, bs) = if selected {
+        (
+            BorderType::Thick,
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        )
+    } else {
+        (BorderType::Rounded, Style::new().fg(t.border))
+    };
+    let bg = if selected { t.select_bg } else { t.surface };
+    let block = Block::bordered()
+        .border_type(bt)
+        .border_style(bs)
+        .style(Style::new().bg(bg).fg(t.fg));
+    let inner = block.inner(r);
+    rw(f, block, r);
+    if inner.width < 4 || inner.height < 1 {
+        return;
+    }
+    let name = if ten {
+        g.name.to_uppercase()
+    } else {
+        g.name.clone()
+    };
+    let name_style = Style::new().fg(t.fg).add_modifier(BOLD);
+
+    match app.display_style() {
+        DisplayStyle::Icons => {
+            let ih = inner.height;
+            let iw = (ih * 2).min(inner.width / 3);
+            let icon_rect = Rect::new(inner.x + 1, inner.y, iw, ih);
+            let pic = g.icon.clone().or(g.cover.clone());
+            draw_picture(f, app, icon_rect, pic, &g.name, false);
+            let tx = icon_rect.right() + 2;
+            if tx >= inner.right() {
+                return;
+            }
+            let text_rect = Rect::new(tx, inner.y, inner.right() - tx, inner.height);
+            let mut lines = Vec::new();
+            if ten && inner.height > 6 {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(Span::styled(name, name_style)));
+            if ten {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(Span::styled(
+                format!("{} · {}", g.runner_kind.label(), app.runner_name(&g.runner)),
+                Style::new().fg(t.dim),
+            )));
+            lines.push(if running {
+                Line::from(Span::styled(
+                    "● Running",
+                    Style::new().fg(t.ok).add_modifier(BOLD),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    match g.last_played {
+                        Some(ts) => format!("Played {}", library::format_date(ts)),
+                        None => "Never played".into(),
+                    },
+                    Style::new().fg(t.dim),
+                ))
+            });
+            rw(
+                f,
+                Paragraph::new(lines).wrap(Wrap { trim: true }),
+                text_rect,
+            );
+        }
+        DisplayStyle::Boxes => {
+            let name_h: u16 = 2;
+            if inner.height <= name_h + 1 {
+                rw(f, Paragraph::new(Span::styled(name, name_style)), inner);
+                return;
+            }
+            let cover_rect = Rect::new(inner.x, inner.y, inner.width, inner.height - name_h);
+            let pic = g.cover.clone().or(g.icon.clone());
+            draw_picture(f, app, cover_rect, pic, &g.name, true);
+            let mut label = vec![Span::styled(
+                truncate(&name, inner.width as usize * 2),
+                name_style,
+            )];
+            if running {
+                label.insert(0, Span::styled("● ", Style::new().fg(t.ok)));
+            }
+            rw(
+                f,
+                Paragraph::new(Line::from(label))
+                    .alignment(Alignment::Center)
+                    .wrap(Wrap { trim: true }),
+                Rect::new(inner.x, cover_rect.bottom(), inner.width, name_h),
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------ details page
+
+fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
+    let Some(g) = app.detail_game().cloned() else {
+        return;
+    };
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let block = panel(&t, " Game ".into());
+    let inner = block.inner(body).inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    });
+    rw(f, block, body);
+
+    let art_w = (if ten { 46 } else { 30 }).min(inner.width / 2);
+    let [art, _, info] = Layout::horizontal([
+        Constraint::Length(art_w),
+        Constraint::Length(3),
+        Constraint::Min(10),
+    ])
+    .areas(inner);
+    let cover_h = ((art.width as f32) * 0.75).round() as u16;
+    let cover_rect = Rect::new(art.x, art.y, art.width, cover_h.min(art.height));
+    let pic = g.cover.clone().or(g.icon.clone());
+    draw_picture(f, app, cover_rect, pic, &g.name, true);
+
+    let btns = app.detail_buttons();
+    let play_h: u16 = if ten { 5 } else { 3 };
+    let small_h: u16 = 3;
+    let gap: u16 = if ten { 1 } else { 0 };
+    let buttons_h = play_h + (btns.len() as u16 - 1) * (small_h + gap) + gap + 1;
+    let [text_area, btn_area] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(buttons_h)]).areas(info);
+
+    let label = |s: &str| Span::styled(format!("{:<13}", s), Style::new().fg(t.dim));
+    let value = |s: String| Span::styled(s, Style::new().fg(t.fg));
+    let title = if ten {
+        g.name.to_uppercase()
+    } else {
+        g.name.clone()
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            title,
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            label("Runner"),
+            value(format!(
+                "{} ({})",
+                app.runner_name(&g.runner),
+                g.runner_kind.label()
+            )),
+        ]),
+        Line::from(vec![
+            label("Playtime"),
+            value(library::format_duration(g.playtime_secs)),
+        ]),
+        Line::from(vec![
+            label("Last played"),
+            value(
+                g.last_played
+                    .map(library::format_date)
+                    .unwrap_or_else(|| "never".into()),
+            ),
+        ]),
+    ];
+    if !ten {
+        let pw = (text_area.width as usize).saturating_sub(14);
+        lines.push(Line::from(vec![
+            label("Executable"),
+            value(truncate_left(&g.exe.display().to_string(), pw)),
+        ]));
+        lines.push(Line::from(vec![
+            label("Prefix"),
+            value(truncate_left(&g.prefix.display().to_string(), pw)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    if g.description.trim().is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No description yet — press E to add one.",
+            Style::new().fg(t.dim).add_modifier(Modifier::ITALIC),
+        )));
+    } else {
+        for l in g.description.lines() {
+            lines.push(Line::from(Span::styled(
+                l.to_string(),
+                Style::new().fg(t.fg),
+            )));
+        }
+    }
+    rw(
+        f,
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        text_area,
+    );
+
+    let bw = (if ten { 42 } else { 28 }).min(btn_area.width);
+    let mut y = btn_area.y + 1;
+    let running = app.running.contains_key(&g.id);
+    for (i, h) in btns.iter().enumerate() {
+        let hgt = if i == 0 { play_h } else { small_h };
+        if y + hgt > btn_area.bottom() {
+            break;
+        }
+        let rect = Rect::new(btn_area.x, y, bw, hgt);
+        let focused = app.detail_sel == i && app.modal.is_none();
+        let (text, style) = match h {
+            Hit::Play => (
+                if running { "■  STOP" } else { "▶  PLAY" },
+                Style::new()
+                    .bg(if running { t.ok } else { t.accent })
+                    .fg(t.accent_fg)
+                    .add_modifier(BOLD),
+            ),
+            Hit::Uninstall => (
+                "✖  Uninstall",
+                Style::new().bg(t.surface).fg(t.danger).add_modifier(BOLD),
+            ),
+            Hit::Cover => (
+                "✎  Customize Cover",
+                Style::new().bg(t.surface).fg(t.fg).add_modifier(BOLD),
+            ),
+            Hit::Profile => (
+                "◈  Controller profile",
+                Style::new().bg(t.surface).fg(t.fg).add_modifier(BOLD),
+            ),
+            Hit::ViewLog => (
+                "▤  View last log",
+                Style::new().bg(t.surface).fg(t.dim).add_modifier(BOLD),
+            ),
+            _ => ("", Style::new()),
+        };
+        button_block(f, rect, text, style, focused, &t);
+        app.hits.push((rect, *h));
+        y += hgt + gap;
+    }
+}
+
+// ------------------------------------------------------------------ add / edit form
+
+fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let w = body.width.min(if ten { 120 } else { 100 });
+    let panel_rect = Rect::new(body.x + (body.width - w) / 2, body.y, w, body.height);
+    let form = app.form.clone();
+    let editing = form.editing.is_some();
+    let title = if editing {
+        " Edit Game "
+    } else {
+        " Add Game / Application "
+    };
+    let block = panel(&t, title.into());
+    let inner = block.inner(panel_rect).inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    });
+    rw(f, block, panel_rect);
+
+    let rh: u16 = if ten { 3 } else { 1 };
+    let step: u16 = if ten { 3 } else { 2 };
+    let label_w: u16 = if ten { 22 } else { 16 };
+    let rows: Vec<usize> = (0..F_SAVE).filter(|&i| !(editing && i == F_TYPE)).collect();
+    let avail = inner.height.saturating_sub(rh + 3);
+    let fit = (avail / step).max(1) as usize;
+    let focus_pos = rows
+        .iter()
+        .position(|&i| i == form.focus)
+        .unwrap_or(rows.len());
+    let start = if focus_pos < rows.len() && focus_pos >= fit {
+        focus_pos + 1 - fit
+    } else {
+        0
+    };
+
+    let runner_label = app
+        .runners
+        .get(form.runner)
+        .map(|r| {
+            if r.compatible() {
+                r.label()
+            } else {
+                format!(
+                    "⚠ {} — built for {}, won't run on this PC",
+                    r.label(),
+                    r.arch.map(|a| a.label()).unwrap_or("?")
+                )
+            }
+        })
+        .unwrap_or_else(|| "No runners found — install wine or download Proton".into());
+    let auto_prefix = format!(
+        "(auto) {}",
+        app.paths
+            .prefixes()
+            .join(library::slug(if form.name.is_empty() {
+                "game"
+            } else {
+                &form.name
+            }))
+            .display()
+    );
+
+    let mut y = inner.y;
+    for &i in rows.iter().skip(start).take(fit) {
+        let focused = form.focus == i && app.modal.is_none();
+        let (label, value, placeholder) = match i {
+            F_NAME => (
+                "Name",
+                form.name.clone(),
+                "taken from the file name if left empty",
+            ),
+            F_TYPE => (
+                "Type",
+                if form.installer {
+                    "◀ Installer (runs setup, then pick the game) ▶".into()
+                } else {
+                    "◀ Executable (already installed) ▶".into()
+                },
+                "",
+            ),
+            F_PATH => (
+                if form.installer {
+                    "Installer"
+                } else {
+                    "Executable"
+                },
+                form.path.clone(),
+                "press Enter to browse for an .exe / .msi",
+            ),
+            F_RUNNER => ("Wine / Proton", format!("◀ {} ▶", runner_label), ""),
+            F_PREFIX => ("Prefix", form.prefix.clone(), auto_prefix.as_str()),
+            F_ARGS => ("Arguments", form.args.clone(), "optional launch arguments"),
+            F_DESC => (
+                "Description",
+                form.description.clone(),
+                "optional short description",
+            ),
+            F_ICON => (
+                "Icon image",
+                form.icon.clone(),
+                "optional .png/.jpg/.ico — Enter to browse",
+            ),
+            _ => ("", String::new(), ""),
+        };
+        let row = Rect::new(inner.x, y, inner.width, rh);
+        let lab_style = if focused {
+            Style::new().fg(t.accent).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.dim)
+        };
+        let ly = y + (rh - 1) / 2;
+        rw(
+            f,
+            Paragraph::new(Span::styled(
+                format!("{}{}", if focused { "▸ " } else { "  " }, label),
+                lab_style,
+            )),
+            Rect::new(inner.x, ly, label_w, 1),
+        );
+        let vx = inner.x + label_w;
+        let vw = inner.width.saturating_sub(label_w);
+        let vrect = Rect::new(vx, y, vw, rh);
+        let box_style = Style::new()
+            .bg(if focused { t.select_bg } else { t.surface })
+            .fg(t.fg);
+        let text_w = vw.saturating_sub(if ten { 4 } else { 2 }) as usize;
+        let shown: Line = if value.is_empty() {
+            Line::from(vec![
+                Span::styled(
+                    if focused && Form::is_text(i) {
+                        "▏"
+                    } else {
+                        ""
+                    },
+                    Style::new().fg(t.accent),
+                ),
+                Span::styled(
+                    truncate(placeholder, text_w),
+                    Style::new().fg(t.dim).add_modifier(Modifier::ITALIC),
+                ),
+            ])
+        } else if focused && Form::is_text(i) {
+            Line::from(vec![
+                Span::raw(truncate_left(&value, text_w.saturating_sub(1))),
+                Span::styled("▏", Style::new().fg(t.accent)),
+            ])
+        } else {
+            Line::from(truncate_left(&value, text_w))
+        };
+        if ten {
+            let b = Block::bordered()
+                .border_type(if focused {
+                    BorderType::Thick
+                } else {
+                    BorderType::Rounded
+                })
+                .border_style(Style::new().fg(if focused { t.accent } else { t.border }))
+                .style(box_style);
+            let vi = b.inner(vrect);
+            rw(f, b, vrect);
+            rw(
+                f,
+                Paragraph::new(shown),
+                vi.inner(Margin {
+                    horizontal: 1,
+                    vertical: 0,
+                }),
+            );
+        } else {
+            rw(
+                f,
+                Paragraph::new(shown)
+                    .style(box_style)
+                    .block(Block::new().padding(ratatui::widgets::Padding::horizontal(1))),
+                vrect,
+            );
+        }
+        app.hits.push((row, Hit::FormRow(i)));
+        y += step;
+    }
+
+    // Save / Cancel
+    let by = (y + 1).min(inner.bottom().saturating_sub(3));
+    let save_label = if editing {
+        "Save changes"
+    } else if form.installer {
+        "Run installer"
+    } else {
+        "Add to library"
+    };
+    let bw: u16 = if ten { 26 } else { 20 };
+    let save = Rect::new(inner.x + label_w, by, bw, 3);
+    let cancel = Rect::new(save.right() + 2, by, bw.min(14), 3);
+    if save.bottom() <= inner.bottom() {
+        button_block(
+            f,
+            save,
+            save_label,
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD),
+            form.focus == F_SAVE && app.modal.is_none(),
+            &t,
+        );
+        button_block(
+            f,
+            cancel,
+            "Cancel",
+            Style::new().bg(t.surface).fg(t.fg),
+            form.focus == F_CANCEL && app.modal.is_none(),
+            &t,
+        );
+        app.hits.push((save, Hit::FormRow(F_SAVE)));
+        app.hits.push((cancel, Hit::FormRow(F_CANCEL)));
+        if form.installer && !editing && cancel.right() + 4 < inner.right() {
+            let hx = cancel.right() + 3;
+            rw(f,
+                Paragraph::new(Span::styled(
+                    "The installer runs in its own prefix. When it closes you choose which installed .exe to launch.",
+                    Style::new().fg(t.dim),
+                ))
+                .wrap(Wrap { trim: true }),
+                Rect::new(hx, by, inner.right() - hx, 3),
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------ proton downloads
+
+fn tabs(f: &mut Frame, app: &mut App, area: Rect, labels: &[String], active: usize) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let mut x = area.x;
+    for (i, l) in labels.iter().enumerate() {
+        let w = l.chars().count() as u16 + if ten { 4 } else { 2 };
+        if x + w > area.right() {
+            break;
+        }
+        let r = Rect::new(x, area.y, w, area.height);
+        let st = if i == active {
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+        } else {
+            Style::new().bg(t.surface).fg(t.fg)
+        };
+        if ten {
+            button_block(f, r, l, st, i == active, &t);
+        } else {
+            rw(f, Paragraph::new(Span::styled(format!(" {} ", l), st)), r);
+        }
+        app.hits.push((r, Hit::Tab(i)));
+        x += w + 1;
+    }
+}
+
+/// A list split into sections: entries for this PC's CPU, then entries for other CPUs.
+/// `compatible[i]` says which section item i belongs to (items must already be ordered that way).
+#[allow(clippy::too_many_arguments)]
+fn draw_grouped_list(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    items: Vec<Line<'static>>,
+    compatible: &[bool],
+    sel: usize,
+    focused: bool,
+    other_label: &str,
+) {
+    let t = app.theme;
+    let host = crate::runners::Arch::host();
+    let mut display: Vec<Line<'static>> = Vec::new();
+    let mut map: Vec<Option<usize>> = Vec::new();
+    let header = |text: String, color: Color| {
+        Line::from(Span::styled(
+            text,
+            Style::new().fg(color).add_modifier(BOLD),
+        ))
+    };
+    let n_ok = compatible.iter().filter(|c| **c).count();
+    for (i, item) in items.into_iter().enumerate() {
+        if i == 0 && compatible.first() == Some(&true) {
+            display.push(header(
+                format!("── {} · this PC ({}) ──", host.long_label(), n_ok),
+                t.ok,
+            ));
+            map.push(None);
+        }
+        if !compatible[i] && (i == 0 || compatible[i - 1]) {
+            display.push(header(
+                format!(
+                    "── {} — won't run on this PC ({}) ──",
+                    other_label,
+                    compatible.len() - n_ok
+                ),
+                t.danger,
+            ));
+            map.push(None);
+        }
+        display.push(item);
+        map.push(Some(i));
+    }
+    let dsel = map.iter().position(|m| *m == Some(sel)).unwrap_or(0);
+    let first_hit = app.hits.len();
+    draw_list(f, app, area, &display, dsel, focused);
+    // Translate row hits back to item indices; headers aren't clickable.
+    let mut i = first_hit;
+    while i < app.hits.len() {
+        if let Hit::ListRow(k) = app.hits[i].1 {
+            match map.get(k).copied().flatten() {
+                Some(real) => app.hits[i].1 = Hit::ListRow(real),
+                None => {
+                    app.hits.remove(i);
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+fn draw_list(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    items: &[Line<'static>],
+    sel: usize,
+    focused: bool,
+) {
+    let t = app.theme;
+    let rh: u16 = if app.tenfoot() { 2 } else { 1 };
+    if area.height < rh || items.is_empty() {
+        return;
+    }
+    let vis = (area.height / rh) as usize;
+    let start = if sel >= vis { sel + 1 - vis } else { 0 };
+    for (k, line) in items.iter().enumerate().skip(start).take(vis) {
+        let r = Rect::new(area.x, area.y + (k - start) as u16 * rh, area.width, rh);
+        let is_sel = k == sel && focused;
+        let style = if is_sel {
+            Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.fg)
+        };
+        let mut spans = vec![Span::styled(
+            if is_sel { "▶ " } else { "  " },
+            Style::new().fg(t.accent),
+        )];
+        spans.extend(line.spans.iter().cloned());
+        rw(f, Paragraph::new(Line::from(spans)).style(style), r);
+        app.hits.push((r, Hit::ListRow(k)));
+    }
+    if items.len() > vis {
+        let s = format!(" {}/{} ", sel + 1, items.len());
+        let w = s.chars().count() as u16;
+        rw(
+            f,
+            Paragraph::new(Span::styled(s, Style::new().fg(t.dim))),
+            Rect::new(
+                area.right().saturating_sub(w),
+                area.bottom().saturating_sub(1),
+                w,
+                1,
+            ),
+        );
+    }
+}
+
+fn draw_proton(f: &mut Frame, app: &mut App, body: Rect) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let block = panel(&t, " Wine & Proton ".into());
+    let inner = block.inner(body).inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    rw(f, block, body);
+    let jobs: Vec<Job> = app
+        .jobs
+        .iter()
+        .filter_map(|j| j.lock().ok().map(|g| g.clone()))
+        .collect();
+    let prog_h = progress_height(app, &jobs);
+    let [tab_area, info_area, list_area, prog_area] = Layout::vertical([
+        Constraint::Length(if ten { 3 } else { 1 }),
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(prog_h),
+    ])
+    .areas(inner);
+
+    let tab_ids = app.proton_tabs();
+    let labels: Vec<String> = tab_ids
+        .iter()
+        .map(|&i| match SOURCES.get(i) {
+            Some(s) => format!("{} ({})", s.name, s.kind.label()),
+            None => format!("Installed ({})", app.runners.len()),
+        })
+        .collect();
+    let tab = app.proton.tab;
+    let active = tab_ids.iter().position(|t| *t == tab).unwrap_or(0);
+    tabs(f, app, tab_area, &labels, active);
+    if tab == INSTALLED_TAB {
+        draw_installed_runners(f, app, info_area, list_area);
+        if prog_h > 0 {
+            draw_progress(f, app, prog_area, &jobs);
+        }
+        return;
+    }
+    let src = &SOURCES[tab];
+    let dest = match src.kind {
+        crate::runners::RunnerKind::Proton => app.paths.runners_proton(),
+        crate::runners::RunnerKind::Wine => app.paths.runners_wine(),
+    };
+    rw(
+        f,
+        Paragraph::new(Span::styled(
+            format!("github.com/{}  →  {}", src.repo, dest.display()),
+            Style::new().fg(t.dim),
+        )),
+        Rect::new(info_area.x, info_area.y + 1, info_area.width, 1),
+    );
+
+    let loading = app.proton.fetching[tab];
+    match &app.proton.lists[tab] {
+        _ if loading && app.proton_assets().is_empty() => {
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    "Fetching releases from GitHub…",
+                    Style::new().fg(t.dim),
+                )),
+                list_area,
+            );
+        }
+        Some(Err(e)) => {
+            rw(
+                f,
+                Paragraph::new(vec![
+                    Line::from(Span::styled(
+                        format!("Could not load releases: {}", e),
+                        Style::new().fg(t.danger),
+                    )),
+                    Line::from(Span::styled("Press R to retry.", Style::new().fg(t.dim))),
+                ])
+                .wrap(Wrap { trim: true }),
+                list_area,
+            );
+        }
+        None => {}
+        Some(Ok(_)) => {
+            let assets = app.proton_assets();
+            let name_w = (list_area.width as usize).saturating_sub(48).clamp(20, 60);
+            let items: Vec<Line<'static>> = assets
+                .iter()
+                .map(|a| {
+                    let stem = a
+                        .name
+                        .trim_end_matches(".tar.gz")
+                        .trim_end_matches(".tar.xz");
+                    let status: Span<'static> = if app.installed.contains_key(&a.name) {
+                        Span::styled("✓ Installed", Style::new().fg(t.ok).add_modifier(BOLD))
+                    } else if let Some(j) = app.job_for(&a.name) {
+                        match j.stage {
+                            Stage::Downloading => Span::styled(
+                                format!("↓ {:.0}%", j.ratio() * 100.0),
+                                Style::new().fg(t.accent),
+                            ),
+                            Stage::Extracting => {
+                                Span::styled("Extracting…", Style::new().fg(t.accent))
+                            }
+                            Stage::Done => Span::styled("✓ Installed", Style::new().fg(t.ok)),
+                            Stage::Failed(_) => Span::styled("✗ Failed", Style::new().fg(t.danger)),
+                        }
+                    } else {
+                        Span::raw("")
+                    };
+                    let arch = a.arch();
+                    Line::from(vec![
+                        Span::raw(format!("{:<w$} ", truncate(stem, name_w), w = name_w)),
+                        Span::styled(
+                            format!("{:<8}", arch.label()),
+                            Style::new().fg(if arch.runs_here() { t.dim } else { t.danger }),
+                        ),
+                        Span::styled(
+                            format!(
+                                "{:>10}  {:<10}  ",
+                                downloads::human_size(a.size),
+                                a.published
+                            ),
+                            Style::new().fg(t.dim),
+                        ),
+                        status,
+                    ])
+                })
+                .collect();
+            if items.is_empty() {
+                rw(
+                    f,
+                    Paragraph::new(Span::styled(
+                        "No downloadable builds found.",
+                        Style::new().fg(t.dim),
+                    )),
+                    list_area,
+                );
+            }
+            let compatible: Vec<bool> = assets.iter().map(|a| a.arch().runs_here()).collect();
+            let sel = app.proton.sel.min(items.len().saturating_sub(1));
+            draw_grouped_list(
+                f,
+                app,
+                list_area,
+                items,
+                &compatible,
+                sel,
+                app.modal.is_none(),
+                "Other CPUs (e.g. ARM64)",
+            );
+        }
+    }
+    if prog_h > 0 {
+        draw_progress(f, app, prog_area, &jobs);
+    }
+}
+
+/// "Installed" tab: every Wine/Proton play_killer can find, with size, users and removal.
+fn draw_installed_runners(f: &mut Frame, app: &mut App, info_area: Rect, list_area: Rect) {
+    let t = app.theme;
+    let removing = app.removing_runner.clone();
+    rw(
+        f,
+        Paragraph::new(Span::styled(
+            match &removing {
+                Some(n) => format!("Removing {}…", n),
+                None => "Every Wine/Proton build play_killer found · Enter/X/Del removes the selected one · R rescans".into(),
+            },
+            Style::new().fg(if removing.is_some() { t.accent } else { t.dim }),
+        )),
+        Rect::new(info_area.x, info_area.y + 1, info_area.width, 1),
+    );
+    if app.runners.is_empty() {
+        rw(
+            f,
+            Paragraph::new(Span::styled(
+                "No Wine or Proton found. Install wine (sudo pacman -S wine) or turn on Proton downloads in ⚙ Options.",
+                Style::new().fg(t.dim),
+            ))
+            .wrap(Wrap { trim: true }),
+            list_area,
+        );
+        return;
+    }
+    let [list, _, detail] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(3),
+    ])
+    .areas(list_area);
+    let name_w = (list.width as usize).saturating_sub(60).clamp(16, 48);
+    let runners = app.runners.clone();
+    let items: Vec<Line<'static>> = runners
+        .iter()
+        .map(|r| {
+            let size = match (&r.base, app.runner_sizes.get(&r.root)) {
+                (None, _) => "—".to_string(),
+                (_, Some(b)) => downloads::human_size(*b),
+                (_, None) => "…".to_string(),
+            };
+            let users = app.games_using(r).len();
+            let used = match users {
+                0 => Span::styled("unused", Style::new().fg(t.dim)),
+                1 => Span::styled("1 game", Style::new().fg(t.ok)),
+                n => Span::styled(format!("{} games", n), Style::new().fg(t.ok)),
+            };
+            let arch = r.arch.map(|a| a.label()).unwrap_or("?");
+            Line::from(vec![
+                Span::raw(format!("{:<w$} ", truncate(&r.name, name_w), w = name_w)),
+                Span::styled(format!("{:<7}", r.kind.label()), Style::new().fg(t.dim)),
+                Span::styled(
+                    format!("{:<8}", arch),
+                    Style::new().fg(if r.compatible() { t.dim } else { t.danger }),
+                ),
+                Span::styled(
+                    format!("{:<13}{:>9}  ", r.source, size),
+                    Style::new().fg(t.dim),
+                ),
+                used,
+            ])
+        })
+        .collect();
+    let sel = app.proton.sel.min(items.len().saturating_sub(1));
+    let compatible: Vec<bool> = runners.iter().map(|r| r.compatible()).collect();
+    draw_grouped_list(
+        f,
+        app,
+        list,
+        items,
+        &compatible,
+        sel,
+        app.modal.is_none(),
+        "Built for another CPU",
+    );
+    if let Some(r) = runners.get(sel) {
+        let users = app.games_using(r);
+        let status = match crate::runners::removable_root(r) {
+            Ok(_) if !r.compatible() => Span::styled(
+                format!(
+                    "Built for {} — can't run on this PC. Remove it with Enter/X/Del.",
+                    r.arch.map(|a| a.long_label()).unwrap_or("?")
+                ),
+                Style::new().fg(t.danger).add_modifier(BOLD),
+            ),
+            Ok(_) => Span::styled("Removable (Enter/X/Del)", Style::new().fg(t.ok)),
+            Err(why) => Span::styled(
+                format!("Can't be removed here: {}", why),
+                Style::new().fg(t.dim),
+            ),
+        };
+        rw(
+            f,
+            Paragraph::new(vec![
+                Line::from(vec![
+                    Span::styled("Path:  ", Style::new().fg(t.dim)),
+                    Span::raw(truncate_left(
+                        &r.root.display().to_string(),
+                        detail.width as usize - 8,
+                    )),
+                ]),
+                Line::from(vec![
+                    Span::styled("Used by: ", Style::new().fg(t.dim)),
+                    Span::raw(if users.is_empty() {
+                        "no games".to_string()
+                    } else {
+                        truncate(&users.join(", "), detail.width as usize - 10)
+                    }),
+                ]),
+                Line::from(status),
+            ]),
+            detail,
+        );
+    }
+}
+
+// ------------------------------------------------------------------ SteamGridDB covers
+
+fn draw_covers(f: &mut Frame, app: &mut App, body: Rect) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let Some(c) = app.covers.as_ref() else { return };
+    let game_name = app
+        .library
+        .get(&c.game_id)
+        .map(|g| g.name.clone())
+        .unwrap_or_default();
+    let stage = c.stage;
+    let kind = c.kind;
+    let loading = c.loading;
+    let applying = c.applying;
+    let error = c.error.clone();
+    let term = c.term.clone();
+    let chosen = c.chosen.as_ref().map(|g| g.name.clone());
+    let (items, sel): (Vec<Line<'static>>, usize) = match stage {
+        CoverStage::Games => (
+            c.games
+                .iter()
+                .map(|g| {
+                    Line::from(vec![
+                        Span::raw(g.name.clone()),
+                        Span::styled(
+                            g.year
+                                .as_ref()
+                                .map(|y| format!("  ({})", y))
+                                .unwrap_or_default(),
+                            Style::new().fg(t.dim),
+                        ),
+                    ])
+                })
+                .collect(),
+            c.game_sel,
+        ),
+        CoverStage::Images => (
+            c.images
+                .iter()
+                .enumerate()
+                .map(|(i, im)| {
+                    Line::from(vec![
+                        Span::raw(format!("#{:<3} {}×{}  ", i + 1, im.width, im.height)),
+                        Span::styled(
+                            format!("{} · by {}", im.style, im.author),
+                            Style::new().fg(t.dim),
+                        ),
+                    ])
+                })
+                .collect(),
+            c.sel,
+        ),
+    };
+
+    let block = panel(&t, format!(" Customize cover · {} ", game_name));
+    let inner = block.inner(body).inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    rw(f, block, body);
+    let [tab_area, info_area, content] = Layout::vertical([
+        Constraint::Length(if ten { 3 } else { 1 }),
+        Constraint::Length(2),
+        Constraint::Min(3),
+    ])
+    .areas(inner);
+    let labels = vec![
+        ImageKind::Cover.label().to_string(),
+        ImageKind::Icon.label().to_string(),
+    ];
+    tabs(
+        f,
+        app,
+        tab_area,
+        &labels,
+        if kind == ImageKind::Cover { 0 } else { 1 },
+    );
+    let info = match (stage, &chosen) {
+        (CoverStage::Images, Some(n)) => format!(
+            "SteamGridDB: {}   ·   search \"{}\" (press / to change)",
+            n, term
+        ),
+        _ => format!(
+            "Search \"{}\" — pick the matching game (press / to change the search)",
+            term
+        ),
+    };
+    rw(
+        f,
+        Paragraph::new(Span::styled(info, Style::new().fg(t.dim))),
+        Rect::new(info_area.x, info_area.y + 1, info_area.width, 1),
+    );
+
+    let [list_area, _, preview_area] = Layout::horizontal([
+        Constraint::Percentage(45),
+        Constraint::Length(2),
+        Constraint::Min(10),
+    ])
+    .areas(content);
+    if loading {
+        rw(
+            f,
+            Paragraph::new(Span::styled(
+                "Talking to SteamGridDB…",
+                Style::new().fg(t.dim),
+            )),
+            list_area,
+        );
+    } else if let Some(e) = error {
+        rw(
+            f,
+            Paragraph::new(Span::styled(e, Style::new().fg(t.danger))).wrap(Wrap { trim: true }),
+            list_area,
+        );
+    } else {
+        draw_list(f, app, list_area, &items, sel, app.modal.is_none());
+    }
+
+    if stage == CoverStage::Images && !items.is_empty() {
+        let (pw, ph) = match kind {
+            ImageKind::Cover => {
+                let w = preview_area
+                    .width
+                    .min((preview_area.height as f32 / 0.75) as u16);
+                (w, ((w as f32) * 0.75) as u16)
+            }
+            ImageKind::Icon => {
+                let h = preview_area.height.min(preview_area.width / 2).min(20);
+                (h * 2, h)
+            }
+        };
+        let rect = Rect::new(preview_area.x, preview_area.y, pw, ph.max(1));
+        match app.current_thumb() {
+            Some(p) => draw_picture(f, app, rect, Some(p), &game_name, true),
+            None => rw(
+                f,
+                Paragraph::new(Span::styled("Loading preview…", Style::new().fg(t.dim))),
+                rect,
+            ),
+        }
+        if applying {
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    "Downloading full image…",
+                    Style::new().fg(t.accent).add_modifier(BOLD),
+                )),
+                Rect::new(
+                    preview_area.x,
+                    rect.bottom().min(preview_area.bottom().saturating_sub(1)),
+                    preview_area.width,
+                    1,
+                ),
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------ controls (Options › Controls)
+
+fn draw_controls(f: &mut Frame, app: &mut App, body: Rect) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let title = if app.ctl_tab == 0 {
+        format!(
+            " Controls · preset: {}{} ",
+            app.controls.preset,
+            if app.controls.modified {
+                " (modified)"
+            } else {
+                ""
+            }
+        )
+    } else {
+        format!(" Controls · in-game profile: {} ", app.ig_target_name())
+    };
+    let block = panel(&t, title);
+    let inner = block.inner(body).inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    rw(f, block, body);
+
+    // Top-level tabs: launcher menu controls vs in-game controls.
+    let tab_h = if ten { 3 } else { 1 };
+    let [tab_row, _, rest] = Layout::vertical([
+        Constraint::Length(tab_h),
+        Constraint::Length(1),
+        Constraint::Min(3),
+    ])
+    .areas(inner);
+    let labels = vec![
+        "Launcher menu".to_string(),
+        "In-game (per game)".to_string(),
+    ];
+    let tab = app.ctl_tab;
+    tabs(f, app, tab_row, &labels, tab);
+    for h in app.hits.iter_mut().rev().take(2) {
+        if let Hit::Tab(i) = h.1 {
+            h.1 = Hit::CtlTab(i);
+        }
+    }
+    let hint = if ten {
+        "(LB)/(RB) switch tab"
+    } else {
+        "[ ] or LB/RB switch tab"
+    };
+    let hw = hint.chars().count() as u16;
+    if tab_row.width > hw + 50 {
+        rw(
+            f,
+            Paragraph::new(Span::styled(hint, Style::new().fg(t.dim))),
+            Rect::new(tab_row.right() - hw, tab_row.y + tab_h / 2, hw, 1),
+        );
+    }
+    if app.ctl_tab == 1 {
+        return draw_ingame(f, app, rest);
+    }
+    let inner = rest;
+
+    // Wide terminals show the table and side panels together; narrow ones show one at a
+    // time (Tab switches to the settings page).
+    let wide = inner.width >= 122;
+    let on_settings = matches!(app.ctl_focus, CtlFocus::Tune(_));
+    let [bar, main] = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(inner);
+    let (table, side) = if wide {
+        let [a, _, b] = Layout::horizontal([
+            Constraint::Min(60),
+            Constraint::Length(1),
+            Constraint::Length(46),
+        ])
+        .areas(main);
+        (Some(a), Some(b))
+    } else if on_settings {
+        (None, Some(main))
+    } else {
+        (Some(main), None)
+    };
+
+    // preset bar
+    let mut x = bar.x;
+    for (i, label) in CTL_BAR.iter().enumerate() {
+        let label = if i == 0 {
+            format!("Presets: {} ▾", truncate(&app.controls.preset, 18))
+        } else {
+            label.to_string()
+        };
+        let w = label.chars().count() as u16 + 6;
+        let r = Rect::new(x, bar.y, w, 3);
+        let focused = app.ctl_focus == CtlFocus::Bar(i) && app.modal.is_none();
+        let style = if focused {
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+        } else {
+            Style::new().bg(t.surface).fg(t.fg)
+        };
+        if x + w <= bar.right() {
+            button_block(f, r, &label, style, focused, &t);
+            app.hits.push((r, Hit::CtlBar(i)));
+        }
+        x += w + 1;
+    }
+
+    if !wide {
+        let hint = if on_settings {
+            "Tab ▸ button mapping"
+        } else {
+            "Tab ▸ controller settings & live input"
+        };
+        let w = hint.chars().count() as u16;
+        if x + w + 2 <= bar.right() {
+            rw(
+                f,
+                Paragraph::new(Span::styled(hint, Style::new().fg(t.dim))),
+                Rect::new(bar.right() - w, bar.y + 1, w, 1),
+            );
+        }
+    }
+    if let Some(table) = table {
+        draw_binding_table(f, app, table, ten);
+    }
+    if let Some(side) = side {
+        draw_controls_side(f, app, side);
+    }
+}
+
+fn draw_binding_table(f: &mut Frame, app: &mut App, area: Rect, ten: bool) {
+    let t = app.theme;
+    if area.height < 3 {
+        return;
+    }
+    let group_w: u16 = if area.width >= 100 { 10 } else { 0 };
+    let label_w: u16 = 15;
+    let rest = area.width.saturating_sub(group_w + label_w);
+    let key_w = (rest / 7).clamp(7, 12);
+    let pad_w = ((rest.saturating_sub(key_w * KEY_SLOTS as u16)) / 3).clamp(8, 19);
+    let col_x = |c: usize| -> (u16, u16) {
+        let base = area.x + group_w + label_w;
+        if c < KEY_SLOTS {
+            (base + c as u16 * key_w, key_w)
+        } else {
+            (
+                base + KEY_SLOTS as u16 * key_w + (c - KEY_SLOTS) as u16 * pad_w,
+                pad_w,
+            )
+        }
+    };
+    // header
+    let hdr = Style::new().fg(t.accent).add_modifier(BOLD);
+    rw(
+        f,
+        Paragraph::new(Span::styled("Command", hdr)),
+        Rect::new(area.x + group_w, area.y, label_w, 1),
+    );
+    for c in 0..CTL_COLS {
+        let (x, w) = col_x(c);
+        let name = if c < KEY_SLOTS {
+            format!("Key {}", c + 1)
+        } else {
+            format!("Controller {}", c - KEY_SLOTS + 1)
+        };
+        rw(
+            f,
+            Paragraph::new(Span::styled(truncate(&name, w as usize - 1), hdr)),
+            Rect::new(x, area.y, w, 1),
+        );
+    }
+
+    let rh: u16 = if ten { 2 } else { 1 };
+    let vis = ((area.height - 1) / rh).max(1) as usize;
+    let focus_row = match app.ctl_focus {
+        CtlFocus::Table(r, _) => r,
+        _ => 0,
+    };
+    let start = if focus_row >= vis {
+        focus_row + 1 - vis
+    } else {
+        0
+    };
+    let blink = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() / 400)
+        .unwrap_or(0))
+    .is_multiple_of(2);
+    for (row, b) in Bind::ALL.iter().enumerate().skip(start).take(vis) {
+        let y = area.y + 1 + (row - start) as u16 * rh;
+        let slots = app.controls.slots(*b);
+        let row_focus = matches!(app.ctl_focus, CtlFocus::Table(r, _) if r == row);
+        if group_w > 0 && (row == 0 || Bind::ALL[row - 1].group() != b.group()) {
+            rw(
+                f,
+                Paragraph::new(Span::styled(b.group(), Style::new().fg(t.dim))),
+                Rect::new(area.x, y, group_w, 1),
+            );
+        }
+        rw(
+            f,
+            Paragraph::new(Span::styled(
+                b.label(),
+                if row_focus {
+                    Style::new().fg(t.fg).add_modifier(BOLD)
+                } else {
+                    Style::new().fg(t.fg)
+                },
+            )),
+            Rect::new(area.x + group_w, y, label_w, 1),
+        );
+        for c in 0..CTL_COLS {
+            let (x, w) = col_x(c);
+            let cell = Rect::new(x, y, w.saturating_sub(1), rh);
+            let focused = app.ctl_focus == CtlFocus::Table(row, c) && app.modal.is_none();
+            let capturing = app
+                .capture
+                .map(|cp| cp.row == row && cp.col == c)
+                .unwrap_or(false);
+            let (text, mut style) = if capturing {
+                let left = CAPTURE_SECS.saturating_sub(
+                    app.capture
+                        .map(|c| c.started.elapsed().as_secs())
+                        .unwrap_or(0),
+                );
+                (
+                    format!(
+                        "{} {}s",
+                        if c < KEY_SLOTS {
+                            "press key"
+                        } else {
+                            "press btn"
+                        },
+                        left
+                    ),
+                    Style::new()
+                        .bg(if blink { t.accent } else { t.select_bg })
+                        .fg(t.accent_fg)
+                        .add_modifier(BOLD),
+                )
+            } else if c < KEY_SLOTS {
+                match &slots.keys[c] {
+                    Some(k) => (controls::key_label(k), Style::new().bg(t.surface).fg(t.fg)),
+                    None => ("—".into(), Style::new().bg(t.surface).fg(t.dim)),
+                }
+            } else {
+                match slots.pad[c - KEY_SLOTS] {
+                    Some(p) => (
+                        p.label().to_string(),
+                        Style::new()
+                            .bg(t.surface)
+                            .fg(if p.is_touch() { t.ok } else { t.fg }),
+                    ),
+                    None => ("—".into(), Style::new().bg(t.surface).fg(t.dim)),
+                }
+            };
+            if focused && !capturing {
+                style = Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD);
+            }
+            // Flash the cell whose input was just pressed (live feedback, like Dolphin).
+            let live = match (c < KEY_SLOTS, &app.last_pad, &app.last_key) {
+                (false, Some((p, at)), _) => {
+                    slots.pad[c - KEY_SLOTS] == Some(*p) && at.elapsed().as_millis() < 600
+                }
+                (true, _, Some((k, at))) => {
+                    slots.keys[c].as_deref() == Some(k.as_str()) && at.elapsed().as_millis() < 600
+                }
+                _ => false,
+            };
+            if live && !focused && !capturing {
+                style = Style::new().bg(t.ok).fg(Color::Black).add_modifier(BOLD);
+            }
+            rw(
+                f,
+                Paragraph::new(Span::raw(format!(
+                    " {}",
+                    truncate(&text, cell.width.saturating_sub(1) as usize)
+                )))
+                .style(style),
+                cell,
+            );
+            app.hits.push((cell, Hit::CtlCell(row, c)));
+        }
+    }
+    if Bind::ALL.len() > vis {
+        let s = format!(" {}/{} ", focus_row + 1, Bind::ALL.len());
+        let w = s.chars().count() as u16;
+        rw(
+            f,
+            Paragraph::new(Span::styled(s, Style::new().fg(t.dim))),
+            Rect::new(area.right().saturating_sub(w), area.y, w, 1),
+        );
+    }
+}
+
+fn draw_controls_side(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let st = app.pad_status.clone();
+    let tune_h = TUNE_ROWS as u16 + 2;
+    let guide_h = controls::REAR_GUIDE.len() as u16 + 3;
+    let (dev_h, guide_h) = if area.height >= tune_h + guide_h + 8 {
+        (area.height - tune_h - guide_h, guide_h)
+    } else if area.height >= tune_h + 6 {
+        (area.height - tune_h, 0)
+    } else {
+        (0, 0)
+    };
+    let tune_h = area.height.saturating_sub(dev_h + guide_h);
+    let dev = Rect::new(area.x, area.y, area.width, dev_h);
+    let tune = Rect::new(area.x, area.y + dev_h, area.width, tune_h);
+    let guide = Rect::new(area.x, tune.bottom(), area.width, guide_h);
+
+    // --- live controller view
+    let b = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(t.border))
+        .title(Span::styled(
+            " Controller · live input ",
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+    let di = b.inner(dev);
+    rw(f, b, dev);
+    let name = match (&st.name, &app.controller_info) {
+        (Some(n), _) => n.clone(),
+        (None, Some(info)) if info.starts_with("unavailable") => info.clone(),
+        _ if !app.settings.controller => "Controller support is off (Options)".into(),
+        _ => "No controller connected".into(),
+    };
+    let caps = format!(
+        "{}{}{}{}",
+        if st.backend.is_empty() {
+            crate::controller::backend_name()
+        } else {
+            st.backend
+        },
+        match st.touchpads {
+            0 => "",
+            1 => " · touchpad",
+            _ => " · 2 trackpads",
+        },
+        if st.has_paddles {
+            " · rear paddles"
+        } else {
+            ""
+        },
+        if st.has_gyro { " · gyro" } else { "" }
+    );
+    let last = app
+        .last_pad
+        .filter(|(_, at)| at.elapsed().as_secs() < 3)
+        .map(|(p, _)| {
+            let target = app
+                .controls
+                .lookup_pad(p)
+                .map(|b| format!(" → {}", b.label()))
+                .unwrap_or_else(|| " (unbound)".into());
+            format!("{}{}", p.label(), target)
+        })
+        .unwrap_or_else(|| "press anything…".into());
+    let held: Vec<&str> = st.held.iter().map(|p| p.label()).collect();
+    let lines = vec![
+        Line::from(Span::styled(
+            truncate(&name, di.width as usize),
+            Style::new().fg(t.fg).add_modifier(BOLD),
+        )),
+        Line::from(Span::styled(caps, Style::new().fg(t.ok))),
+        Line::from(vec![
+            Span::styled("Last: ", Style::new().fg(t.dim)),
+            Span::styled(last, Style::new().fg(t.accent)),
+        ]),
+        Line::from(vec![
+            Span::styled("Held: ", Style::new().fg(t.dim)),
+            Span::raw(if held.is_empty() {
+                "—".to_string()
+            } else {
+                held.join(", ")
+            }),
+        ]),
+    ];
+    rw(
+        f,
+        Paragraph::new(lines).wrap(Wrap { trim: true }),
+        Rect::new(di.x, di.y, di.width, 4.min(di.height)),
+    );
+    // touchpad diagram(s): one for DualSense/DS4, left + right for Steam Controller (2026) / Deck
+    if di.height > 6 {
+        let dual = st.touchpads >= 2 || st.fingers.iter().any(|f| f.0 == 1);
+        let n: u16 = if dual { 2 } else { 1 };
+        let ph = (di.height - 5).min(7);
+        let pw = if dual {
+            (di.width.saturating_sub(1) / 2).min(20)
+        } else {
+            di.width.min(30)
+        };
+        let total = pw * n + (n - 1);
+        let x0 = di.x + (di.width.saturating_sub(total)) / 2;
+        for pad in 0..n as usize {
+            let pr = Rect::new(x0 + pad as u16 * (pw + 1), di.y + 4, pw, ph);
+            let active = st.fingers.iter().any(|f| f.0 == pad);
+            let title = match (dual, pad) {
+                (false, _) => " touchpad ",
+                (true, 0) => " left pad ",
+                _ => " right pad ",
+            };
+            let blk = Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(if active { t.accent } else { t.border }))
+                .title(Span::styled(title, Style::new().fg(t.dim)));
+            let pin = blk.inner(pr);
+            rw(f, blk, pr);
+            if pin.width < 2 || pin.height == 0 {
+                continue;
+            }
+            if pad == 0 && app.controls.tuning.touch_split {
+                for y in pin.y..pin.bottom() {
+                    rw(
+                        f,
+                        Paragraph::new(Span::styled("┆", Style::new().fg(t.border))),
+                        Rect::new(pin.x + pin.width / 2, y, 1, 1),
+                    );
+                }
+            }
+            for (_, fx, fy) in st.fingers.iter().filter(|f| f.0 == pad) {
+                let x = pin.x + ((fx.clamp(0.0, 0.999)) * pin.width as f32) as u16;
+                let y = pin.y + ((fy.clamp(0.0, 0.999)) * pin.height as f32) as u16;
+                rw(
+                    f,
+                    Paragraph::new(Span::styled("●", Style::new().fg(t.ok).add_modifier(BOLD))),
+                    Rect::new(x, y, 1, 1),
+                );
+            }
+        }
+    }
+
+    // --- tuning
+    let focused_zone = matches!(app.ctl_focus, CtlFocus::Tune(_));
+    let b = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(if focused_zone { t.accent } else { t.border }))
+        .title(Span::styled(
+            " Sticks · triggers · touchpad ",
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+    let ti = b.inner(tune);
+    rw(f, b, tune);
+    for (i, (label, value)) in app.tuning_rows().into_iter().enumerate() {
+        let y = ti.y + i as u16;
+        if y >= ti.bottom() {
+            break;
+        }
+        let sel = app.ctl_focus == CtlFocus::Tune(i) && app.modal.is_none();
+        let r = Rect::new(ti.x, y, ti.width, 1);
+        let style = if sel {
+            Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.fg)
+        };
+        let lw = 19usize;
+        let v = if sel {
+            format!("◀ {} ▶", value)
+        } else {
+            value
+        };
+        rw(
+            f,
+            Paragraph::new(Line::from(vec![
+                Span::raw(format!(" {:<lw$}", label, lw = lw)),
+                Span::styled(
+                    v,
+                    if sel {
+                        Style::new().fg(t.accent).add_modifier(BOLD)
+                    } else {
+                        Style::new().fg(t.dim)
+                    },
+                ),
+            ]))
+            .style(style),
+            r,
+        );
+        app.hits.push((r, Hit::CtlTune(i)));
+    }
+
+    // --- rear button guide
+    let b = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(t.border))
+        .title(Span::styled(
+            " Rear buttons (SDL) ",
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+    let gi = b.inner(guide);
+    rw(f, b, guide);
+    let mut lines = vec![Line::from(Span::styled(
+        format!(" {:<17}{:<7}{:<7}{:<7}{}", "", "P1", "P2", "P3", "P4"),
+        Style::new().fg(t.dim),
+    ))];
+    for (pad, a, b2, c, d) in controls::REAR_GUIDE {
+        lines.push(Line::from(format!(
+            " {:<17}{:<7}{:<7}{:<7}{}",
+            pad, a, b2, c, d
+        )));
+    }
+    rw(f, Paragraph::new(lines), gi);
+}
+
+// ------------------------------------------------------------------ in-game controls tab
+
+fn draw_ingame(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let sec_h = if ten { 3 } else { 1 };
+    let [bar, _, secs, _, main] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(sec_h),
+        Constraint::Length(1),
+        Constraint::Min(3),
+    ])
+    .areas(area);
+
+    // bar: profile / template / reset / toggles
+    let mut x = bar.x;
+    for (i, label) in app.ig_bar_labels().into_iter().enumerate() {
+        let w = label.chars().count() as u16 + 4;
+        if x + w > bar.right() {
+            break;
+        }
+        let r = Rect::new(x, bar.y, w, 3);
+        let focused = app.ig_focus == IgFocus::Bar(i) && app.modal.is_none();
+        let off = (i == 3 && !app.settings.ingame_remap) || (i == 4 && !app.ig_profile.enabled);
+        let style = if focused {
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+        } else if off {
+            Style::new().bg(t.surface).fg(t.danger)
+        } else {
+            Style::new().bg(t.surface).fg(t.fg)
+        };
+        button_block(f, r, &label, style, focused, &t);
+        app.hits.push((r, Hit::IgBar(i)));
+        x += w + 1;
+    }
+
+    // section tabs
+    let labels: Vec<String> = IG_SECTIONS.iter().map(|s| s.to_string()).collect();
+    let section = app.ig_section;
+    tabs(f, app, secs, &labels, section);
+    let sec_focus = matches!(app.ig_focus, IgFocus::Sections(_));
+    let n = labels.len();
+    for h in app.hits.iter_mut().rev().take(n) {
+        if let Hit::Tab(i) = h.1 {
+            h.1 = Hit::IgSection(i);
+        }
+    }
+    if sec_focus {
+        rw(
+            f,
+            Paragraph::new(Span::styled("◀ ▶ section", Style::new().fg(t.accent))),
+            Rect::new(secs.right().saturating_sub(12), secs.y, 12, 1),
+        );
+    }
+    let custom_note = if app.ig_target.is_some() && !app.ig_is_custom() {
+        " (editing creates a custom profile for this game)"
+    } else {
+        ""
+    };
+    if !custom_note.is_empty() && secs.width > 90 {
+        let w = custom_note.chars().count() as u16;
+        rw(
+            f,
+            Paragraph::new(Span::styled(custom_note, Style::new().fg(t.dim))),
+            Rect::new(secs.right() - w, secs.y + sec_h - 1, w, 1),
+        );
+    }
+
+    let wide = main.width >= 110;
+    let (content, preview) = if wide {
+        let [a, _, b] = Layout::horizontal([
+            Constraint::Min(50),
+            Constraint::Length(1),
+            Constraint::Length(40),
+        ])
+        .areas(main);
+        (a, Some(b))
+    } else {
+        (main, None)
+    };
+
+    // rows
+    let rows = app.ig_rows();
+    let rh: u16 = if ten { 2 } else { 1 };
+    let table = app.ig_section == 0;
+    let mut top = content.y;
+    if table {
+        let hdr = Style::new().fg(t.accent).add_modifier(BOLD);
+        let cw = content.width.saturating_sub(20);
+        let w0 = (cw * 2 / 5).max(12);
+        let w1 = (cw * 2 / 5).max(12);
+        rw(
+            f,
+            Paragraph::new(Span::styled("Physical", hdr)),
+            Rect::new(content.x, top, 20, 1),
+        );
+        rw(
+            f,
+            Paragraph::new(Span::styled("Output", hdr)),
+            Rect::new(content.x + 20, top, w0, 1),
+        );
+        rw(
+            f,
+            Paragraph::new(Span::styled("While shift held", hdr)),
+            Rect::new(content.x + 20 + w0, top, w1, 1),
+        );
+        rw(
+            f,
+            Paragraph::new(Span::styled("Mode", hdr)),
+            Rect::new(content.x + 20 + w0 + w1, top, cw - w0 - w1, 1),
+        );
+        top += 1;
+    }
+    let body = Rect::new(
+        content.x,
+        top,
+        content.width,
+        content.bottom().saturating_sub(top),
+    );
+    let vis = (body.height / rh).max(1) as usize;
+    let (fr, fc) = match app.ig_focus {
+        IgFocus::Row(r, c) => (r.min(rows.len().saturating_sub(1)), c),
+        _ => (usize::MAX, 0),
+    };
+    let start = if fr != usize::MAX && fr >= vis {
+        fr + 1 - vis
+    } else {
+        0
+    };
+    for (i, row) in rows.iter().enumerate().skip(start).take(vis) {
+        let y = body.y + (i - start) as u16 * rh;
+        let (label, value) = app.ig_row_text(*row);
+        let row_focus = fr == i && app.modal.is_none();
+        let is_bind = row.bind().is_some();
+        let cell = |focused: bool, empty: bool| {
+            if focused {
+                Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+            } else if empty {
+                Style::new().bg(t.surface).fg(t.dim)
+            } else {
+                Style::new().bg(t.surface).fg(t.fg)
+            }
+        };
+        if table && *row != IgRow::ShiftButton {
+            let IgRow::Button(b) = row else { continue };
+            let cw = content.width.saturating_sub(20);
+            let w0 = (cw * 2 / 5).max(12);
+            let w1 = (cw * 2 / 5).max(12);
+            let normal = crate::app::binding_of(&app.ig_profile, BindRef::Button(*b));
+            let shift = crate::app::binding_of(&app.ig_profile, BindRef::Shift(*b));
+            let shift_txt = if shift.is_empty() {
+                "(same)".to_string()
+            } else {
+                shift.label()
+            };
+            let mode = normal.mode.label().to_string();
+            let live = app.pad_state.buttons.contains(b);
+            let lab_style = if live {
+                Style::new().fg(Color::Black).bg(t.ok).add_modifier(BOLD)
+            } else if row_focus {
+                Style::new().fg(t.fg).add_modifier(BOLD)
+            } else {
+                Style::new().fg(t.fg)
+            };
+            rw(
+                f,
+                Paragraph::new(Span::styled(truncate(&label, 19), lab_style)),
+                Rect::new(content.x, y, 19, 1),
+            );
+            for (c, (x, w, txt, empty)) in [
+                (
+                    content.x + 20,
+                    w0,
+                    normal
+                        .outs
+                        .iter()
+                        .map(|o| o.label())
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    normal.is_empty(),
+                ),
+                (content.x + 20 + w0, w1, shift_txt, shift.is_empty()),
+                (content.x + 20 + w0 + w1, cw - w0 - w1, mode, false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = Rect::new(x, y, w.saturating_sub(1), rh);
+                let txt = if txt.is_empty() {
+                    "—".to_string()
+                } else {
+                    txt
+                };
+                rw(
+                    f,
+                    Paragraph::new(Span::raw(format!(
+                        " {}",
+                        truncate(&txt, w.saturating_sub(2) as usize)
+                    )))
+                    .style(cell(row_focus && fc.min(2) == c, empty)),
+                    r,
+                );
+                app.hits.push((r, Hit::IgCell(i, c)));
+            }
+        } else {
+            let lw = 24u16.min(content.width / 2);
+            let r = Rect::new(content.x + lw, y, content.width.saturating_sub(lw + 1), rh);
+            let lab = Style::new()
+                .fg(if label.starts_with("  ") {
+                    t.fg
+                } else {
+                    t.accent
+                })
+                .add_modifier(if label.starts_with("  ") {
+                    Modifier::empty()
+                } else {
+                    BOLD
+                });
+            rw(
+                f,
+                Paragraph::new(Span::styled(label.clone(), lab)),
+                Rect::new(content.x, y, lw, 1),
+            );
+            let shown = if row_focus && !is_bind {
+                format!(" ◀ {} ▶", value)
+            } else {
+                format!(" {}", value)
+            };
+            rw(
+                f,
+                Paragraph::new(Span::raw(truncate(&shown, r.width as usize)))
+                    .style(cell(row_focus, value == "—")),
+                r,
+            );
+            app.hits.push((r, Hit::IgCell(i, 0)));
+        }
+    }
+    if rows.len() > vis {
+        let s = format!(" {}/{} ", fr.min(rows.len() - 1) + 1, rows.len());
+        let w = s.chars().count() as u16;
+        rw(
+            f,
+            Paragraph::new(Span::styled(s, Style::new().fg(t.dim))),
+            Rect::new(content.right().saturating_sub(w), content.y, w, 1),
+        );
+    }
+
+    if let Some(pv) = preview {
+        draw_ingame_preview(f, app, pv);
+    }
+}
+
+fn draw_ingame_preview(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let b = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(t.border))
+        .title(Span::styled(
+            " Output preview ",
+            Style::new().fg(t.accent).add_modifier(BOLD),
+        ));
+    let inner = b.inner(area);
+    rw(f, b, area);
+    let fr = app.ig_frame.clone();
+    let st = &app.pad_state;
+    let dim = Style::new().fg(t.dim);
+    let on = Style::new().fg(t.ok).add_modifier(BOLD);
+    let name = app
+        .pad_status
+        .name
+        .clone()
+        .unwrap_or_else(|| "No controller connected".into());
+    let gyro = match (
+        app.ig_profile.gyro.act,
+        st.has_gyro,
+        app.ig_preview.gyro_active(),
+    ) {
+        (crate::mapper::GyroAct::Off, _, _) => Span::styled("off", dim),
+        (_, false, _) => Span::styled("no gyro on this controller", dim),
+        (_, true, true) => Span::styled("ACTIVE", on),
+        (_, true, false) => Span::styled("waiting for button", dim),
+    };
+    let list = |v: Vec<String>| {
+        if v.is_empty() {
+            "—".to_string()
+        } else {
+            v.join(" ")
+        }
+    };
+    let stick = |s: (i16, i16)| {
+        if s == (0, 0) {
+            "centred".to_string()
+        } else {
+            format!("{:+.2}, {:+.2}", s.0 as f32 / 32767.0, s.1 as f32 / 32767.0)
+        }
+    };
+    let mouse_rate = app.ig_mouse_rate;
+    let moving = mouse_rate.0.abs() > 5.0 || mouse_rate.1.abs() > 5.0;
+    let wheel = app
+        .ig_wheel_at
+        .filter(|(_, at)| at.elapsed().as_millis() < 500)
+        .map(|(w, _)| if w > 0 { "↑" } else { "↓" });
+    let pad_on = app.ig_profile.virtual_pad;
+    let mut lines = vec![
+        Line::from(Span::styled(
+            truncate(&name, inner.width as usize),
+            Style::new().fg(t.fg).add_modifier(BOLD),
+        )),
+        Line::from(vec![Span::styled("Gyro: ", dim), gyro]),
+        Line::from(""),
+        Line::from(Span::styled(
+            if pad_on {
+                "Virtual Xbox 360 pad"
+            } else {
+                "Virtual pad: off"
+            },
+            Style::new().fg(t.accent),
+        )),
+    ];
+    if pad_on {
+        lines.extend([
+            Line::from(vec![
+                Span::styled(" Buttons ", dim),
+                Span::styled(
+                    list(fr.pad.iter().map(|b| b.label().to_string()).collect()),
+                    on,
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(" L stick ", dim),
+                Span::raw(stick(fr.sticks[0])),
+            ]),
+            Line::from(vec![
+                Span::styled(" R stick ", dim),
+                Span::raw(stick(fr.sticks[1])),
+            ]),
+            Line::from(vec![
+                Span::styled(" LT / RT ", dim),
+                Span::raw(format!("{} / {}", fr.triggers[0], fr.triggers[1])),
+            ]),
+        ]);
+    }
+    lines.extend([
+        Line::from(""),
+        Line::from(Span::styled(
+            "Virtual keyboard & mouse",
+            Style::new().fg(t.accent),
+        )),
+        Line::from(vec![
+            Span::styled(" Keys    ", dim),
+            Span::styled(list(fr.keys.iter().cloned().collect()), on),
+        ]),
+        Line::from(vec![
+            Span::styled(" Buttons ", dim),
+            Span::styled(
+                list(fr.mouse.iter().map(|m| m.label().to_string()).collect()),
+                on,
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Motion  ", dim),
+            if moving {
+                Span::styled(
+                    format!("{:+.0}, {:+.0} px/s", mouse_rate.0, mouse_rate.1),
+                    on,
+                )
+            } else {
+                Span::raw("still")
+            },
+        ]),
+        Line::from(vec![
+            Span::styled(" Wheel   ", dim),
+            Span::styled(wheel.unwrap_or("—"), on),
+        ]),
+        Line::from(""),
+    ]);
+    let note = if !app.settings.ingame_remap {
+        "Remapping is OFF for all games."
+    } else if !app.ig_profile.enabled {
+        "This profile is disabled: the game sees the real controller."
+    } else {
+        "Virtual devices are created only while a game runs. Press buttons to test the mapping."
+    };
+    lines.push(Line::from(Span::styled(note, dim)));
+    rw(f, Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+}
+
+// ------------------------------------------------------------------ modals
+
+pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
+    let ten = app.tenfoot();
+    match m {
+        Modal::Options => {
+            let rh = if ten { 2 } else { 1 };
+            let n = app.option_rows().len() as u16;
+            let w = (if ten { 82 } else { 70 }).min(area.width.saturating_sub(2));
+            let h = (n * rh + 4).min(area.height.saturating_sub(header_height(app)));
+            Rect::new(
+                area.right().saturating_sub(w + 1),
+                area.y + header_height(app),
+                w,
+                h,
+            )
+        }
+        Modal::FilePicker(_) | Modal::ExePick { .. } => centered(
+            area,
+            (area.width * 4 / 5).max(40),
+            (area.height * 4 / 5).max(10),
+        ),
+        Modal::Confirm { .. } => centered(area, 88, 9),
+        Modal::Message { text, .. } => {
+            let w = area.width.saturating_sub(4).min(100);
+            let inner = w.saturating_sub(6).max(20) as usize;
+            centered(
+                area,
+                w,
+                (wrapped_lines(text, inner) as u16 + 7).min(area.height.saturating_sub(2)),
+            )
+        }
+        Modal::TextEdit { .. } => centered(area, 72, 8),
+        Modal::OutPick { .. } => centered(area, 64, area.height.saturating_sub(4).min(34)),
+        Modal::ProfilePick { entries, .. } => centered(
+            area,
+            60,
+            (entries.len() as u16 * if ten { 2 } else { 1 } + 5).min(area.height.saturating_sub(4)),
+        ),
+        Modal::TemplatePick { .. } => centered(
+            area,
+            52,
+            crate::mapper::TEMPLATES.len() as u16 * if ten { 2 } else { 1 } + 6,
+        ),
+        Modal::PresetPick { entries, .. } => {
+            centered(area, 56, entries.len() as u16 * if ten { 2 } else { 1 } + 5)
+        }
+    }
+}
+
+fn modal_buttons(f: &mut Frame, app: &mut App, area: Rect, labels: &[&str], sel: Option<usize>) {
+    let t = app.theme;
+    let mut x = area.x;
+    for (i, l) in labels.iter().enumerate() {
+        let w = l.chars().count() as u16 + 6;
+        if x + w > area.right() {
+            break;
+        }
+        let r = Rect::new(x, area.y, w, 3.min(area.height));
+        let focused = sel == Some(i);
+        let style = if focused {
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+        } else {
+            Style::new().bg(t.surface).fg(t.fg)
+        };
+        button_block(f, r, l, style, focused, &t);
+        app.hits.push((r, Hit::ModalButton(i)));
+        x += w + 2;
+    }
+}
+
+fn opt_value(app: &App, row: OptRow) -> (String, String) {
+    let on = |b: bool| {
+        if b {
+            "[✓] On".to_string()
+        } else {
+            "[ ] Off".to_string()
+        }
+    };
+    match row {
+        OptRow::UiMode => (
+            "Default UI".into(),
+            app.settings.default_ui_mode.label().into(),
+        ),
+        OptRow::Display => (
+            "Library display".into(),
+            app.settings.display_style.label().into(),
+        ),
+        OptRow::Theme => ("Color theme".into(), app.theme.name.into()),
+        OptRow::Images => (
+            "Images".into(),
+            format!("{} → {}", app.image_mode().label(), app.images.describe()),
+        ),
+        OptRow::ProtonDl => ("Proton downloads".into(), on(app.settings.proton_downloads)),
+        OptRow::Sgdb => ("SteamGridDB covers".into(), on(app.settings.steamgriddb)),
+        OptRow::SgdbKey => (
+            "  └ API key".into(),
+            if app.settings.steamgriddb_key.is_empty() {
+                "not set (Enter)".into()
+            } else {
+                let k = &app.settings.steamgriddb_key;
+                format!("••••{}", &k[k.len().saturating_sub(4)..])
+            },
+        ),
+        OptRow::Controller => (
+            format!("Controller ({})", crate::controller::backend_name()),
+            format!(
+                "{}{}",
+                on(app.settings.controller),
+                app.controller_info
+                    .as_ref()
+                    .map(|s| format!(" · {}", s))
+                    .unwrap_or_default()
+            ),
+        ),
+        OptRow::Controls => (
+            "Controls (menu & in-game)…".into(),
+            format!(
+                "{}{}",
+                app.controls.preset,
+                if app.controls.modified {
+                    " (modified)"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        OptRow::Runners => (
+            "Installed Wine/Proton…".into(),
+            format!("{} found · view / remove", app.runners.len()),
+        ),
+        OptRow::DefaultRunner => (
+            "Default runner".into(),
+            app.settings
+                .default_runner
+                .as_ref()
+                .map(|p| app.runner_name(p))
+                .unwrap_or_else(|| "first found".into()),
+        ),
+        OptRow::Rescan => (
+            "Rescan Wine/Proton".into(),
+            format!("{} found", app.runners.len()),
+        ),
+        OptRow::Close => ("Close".into(), String::new()),
+    }
+}
+
+fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(m) = app.modal.clone() else { return };
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let rect = modal_rect(app, &m, area);
+    rw(f, Clear, rect);
+    match m {
+        Modal::Options => {
+            let block = Block::bordered()
+                .border_type(BorderType::Thick)
+                .border_style(Style::new().fg(OPTIONS_RED))
+                .title(Span::styled(
+                    " ⚙ Options ",
+                    Style::new()
+                        .bg(OPTIONS_RED)
+                        .fg(Color::White)
+                        .add_modifier(BOLD),
+                ))
+                .title_alignment(Alignment::Right)
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let rh = if ten { 2 } else { 1 };
+            let rows = app.option_rows();
+            let lw = 28u16.min(inner.width / 2);
+            for (i, row) in rows.iter().enumerate() {
+                let y = inner.y + i as u16 * rh;
+                if y >= inner.bottom() {
+                    break;
+                }
+                let r = Rect::new(inner.x, y, inner.width, 1);
+                let sel = app.options_sel == i;
+                let st = if sel {
+                    Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD)
+                } else {
+                    Style::new().fg(t.fg)
+                };
+                let (label, value) = opt_value(app, *row);
+                let vw = inner.width.saturating_sub(lw + 2) as usize;
+                let mut spans = vec![
+                    Span::styled(if sel { "▶ " } else { "  " }, Style::new().fg(t.accent)),
+                    Span::raw(format!("{:<w$}", label, w = lw as usize)),
+                ];
+                if *row == OptRow::Theme {
+                    spans.push(Span::styled("██ ", Style::new().fg(t.accent)));
+                }
+                let val_style = if sel {
+                    Style::new().fg(t.accent).add_modifier(BOLD)
+                } else {
+                    Style::new().fg(t.dim)
+                };
+                spans.push(Span::styled(
+                    truncate(&value, vw.saturating_sub(3)),
+                    val_style,
+                ));
+                rw(f, Paragraph::new(Line::from(spans)).style(st), r);
+                app.hits
+                    .push((Rect::new(inner.x, y, inner.width, rh), Hit::OptionRow(i)));
+            }
+            let note_y = inner.bottom().saturating_sub(0);
+            if note_y < rect.bottom().saturating_sub(1) {
+                rw(
+                    f,
+                    Paragraph::new(Span::styled(
+                        format!(
+                            "F2 / controller Back switches {} UI now",
+                            app.ui_mode.toggle().label()
+                        ),
+                        Style::new().fg(t.dim),
+                    )),
+                    Rect::new(inner.x, note_y, inner.width, 1),
+                );
+            }
+        }
+        Modal::Message { title, text, error } => {
+            let col = if error { t.danger } else { t.accent };
+            let block = Block::bordered()
+                .border_type(BorderType::Thick)
+                .border_style(Style::new().fg(col))
+                .title(Span::styled(
+                    format!(" {} ", title),
+                    Style::new().fg(col).add_modifier(BOLD),
+                ))
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 2,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let [txt, btn] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
+            let total = wrapped_lines(&text, txt.width as usize) as u16;
+            let max_scroll = total.saturating_sub(txt.height);
+            app.message_scroll = app.message_scroll.min(max_scroll);
+            rw(
+                f,
+                Paragraph::new(text)
+                    .wrap(Wrap { trim: false })
+                    .scroll((app.message_scroll, 0)),
+                txt,
+            );
+            modal_buttons(f, app, btn, &["OK"], Some(0));
+            if max_scroll > 0 {
+                let hint = format!("↑↓ scroll · {}/{}", app.message_scroll, max_scroll);
+                let w = hint.chars().count() as u16;
+                rw(
+                    f,
+                    Paragraph::new(Span::styled(hint, Style::new().fg(t.dim))),
+                    Rect::new(btn.right().saturating_sub(w), btn.y + 1, w, 1),
+                );
+            }
+        }
+        Modal::Confirm { kind, sel } => {
+            let (title, text) = match &kind {
+                ConfirmKind::Uninstall { id, can_delete_prefix } => {
+                    let name = app.library.get(id).map(|g| g.name.clone()).unwrap_or_default();
+                    (
+                        " Uninstall ".to_string(),
+                        if *can_delete_prefix {
+                            format!("Remove \"{}\"? You can also delete its Wine prefix (installed files & saves).", name)
+                        } else {
+                            format!("Remove \"{}\" from the library? Files on disk are left untouched.", name)
+                        },
+                    )
+                }
+                ConfirmKind::RemoveRunner(a) => (" Delete runner ".to_string(), format!("Delete {} from disk?", a)),
+                ConfirmKind::DeletePreset(n) => (" Delete preset ".to_string(), format!("Delete the control preset \"{}\"?", n)),
+                ConfirmKind::DownloadForeign(a) => (
+                    " Different CPU ".to_string(),
+                    format!(
+                        "{} is built for {}, but this PC is {}. It won't run here — download it only if you'll copy it to such a machine.",
+                        a.tag,
+                        a.arch().long_label(),
+                        crate::runners::Arch::host().long_label()
+                    ),
+                ),
+                ConfirmKind::DeleteRunner { name, root, games } => (
+                    " Remove Wine/Proton ".to_string(),
+                    if games.is_empty() {
+                        format!("Delete {} from disk?\n{}", name, root.display())
+                    } else {
+                        format!(
+                            "Delete {}? {} game(s) use it: {}. They won't start until you pick another runner (press E on the game).",
+                            name,
+                            games.len(),
+                            games.join(", ")
+                        )
+                    },
+                ),
+            };
+            let block = Block::bordered()
+                .border_type(BorderType::Thick)
+                .border_style(Style::new().fg(t.danger))
+                .title(Span::styled(
+                    title,
+                    Style::new().fg(t.danger).add_modifier(BOLD),
+                ))
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 2,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let [txt, btn] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
+            rw(f, Paragraph::new(text).wrap(Wrap { trim: true }), txt);
+            let labels = Modal::confirm_buttons(&kind);
+            modal_buttons(f, app, btn, &labels, Some(sel));
+        }
+        Modal::TextEdit {
+            title,
+            value,
+            secret,
+            ..
+        } => {
+            let block = Block::bordered()
+                .border_type(BorderType::Thick)
+                .border_style(Style::new().fg(t.accent))
+                .title(Span::styled(
+                    format!(" {} ", title),
+                    Style::new().fg(t.accent).add_modifier(BOLD),
+                ))
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 2,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let [input, _, btn] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(3),
+            ])
+            .areas(inner);
+            let shown = if secret && !value.is_empty() {
+                format!(
+                    "{}{}",
+                    "•".repeat(value.chars().count().saturating_sub(4)),
+                    value
+                        .chars()
+                        .rev()
+                        .take(4)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect::<String>()
+                )
+            } else {
+                value.clone()
+            };
+            rw(
+                f,
+                Paragraph::new(Line::from(vec![
+                    Span::raw(truncate_left(
+                        &shown,
+                        inner.width.saturating_sub(2) as usize,
+                    )),
+                    Span::styled("▏", Style::new().fg(t.accent)),
+                ]))
+                .style(Style::new().bg(t.select_bg)),
+                input,
+            );
+            modal_buttons(f, app, btn, &["OK", "Cancel"], None);
+        }
+        Modal::OutPick {
+            target,
+            filter,
+            sel,
+            checked,
+        } => {
+            let block =
+                panel(&t, " Choose output ".into()).style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 0,
+            });
+            rw(f, block, rect);
+            let [head, list, foot] = Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Min(3),
+                Constraint::Length(2),
+            ])
+            .areas(inner);
+            let current = crate::app::binding_of(&app.ig_profile, target).label();
+            rw(
+                f,
+                Paragraph::new(vec![
+                    Line::from(vec![
+                        Span::styled("Current: ", Style::new().fg(t.dim)),
+                        Span::raw(current),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Filter: ", Style::new().fg(t.dim)),
+                        Span::styled(
+                            format!("{}▏", filter),
+                            Style::new().fg(t.accent).add_modifier(BOLD),
+                        ),
+                    ]),
+                    Line::from(Span::styled(
+                        if checked.is_empty() {
+                            "Type to filter · Enter picks · Tab / (X) adds to a combo".to_string()
+                        } else {
+                            format!(
+                                "Combo: {}  (Enter to apply)",
+                                checked
+                                    .iter()
+                                    .map(|o| o.label())
+                                    .collect::<Vec<_>>()
+                                    .join(" + ")
+                            )
+                        },
+                        Style::new().fg(if checked.is_empty() { t.dim } else { t.ok }),
+                    )),
+                ]),
+                head,
+            );
+            let items: Vec<Line<'static>> = crate::app::out_items(&filter)
+                .into_iter()
+                .map(|(o, label)| {
+                    let mark = match &o {
+                        Some(o) if checked.contains(o) => "[x] ",
+                        Some(_) => "[ ] ",
+                        None => "    ",
+                    };
+                    let cat = match &o {
+                        Some(crate::mapper::Out::Key(_)) => Style::new().fg(t.fg),
+                        Some(crate::mapper::Out::Mouse(_))
+                        | Some(crate::mapper::Out::WheelUp)
+                        | Some(crate::mapper::Out::WheelDown) => Style::new().fg(t.ok),
+                        Some(_) => Style::new().fg(t.accent),
+                        None => Style::new().fg(t.dim),
+                    };
+                    Line::from(vec![
+                        Span::styled(mark, Style::new().fg(t.dim)),
+                        Span::styled(label, cat),
+                    ])
+                })
+                .collect();
+            draw_list(f, app, list, &items, sel, true);
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    "accent = gamepad · green = mouse · white = keyboard",
+                    Style::new().fg(t.dim),
+                )),
+                Rect::new(foot.x, foot.y + 1, foot.width, 1),
+            );
+        }
+        Modal::ProfilePick { entries, sel } => {
+            let block = panel(&t, " Edit in-game profile for… ".into())
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let items: Vec<Line<'static>> = entries
+                .iter()
+                .map(|(target, name, custom)| {
+                    let note = match (target, custom) {
+                        (None, _) => "  used by games without their own profile",
+                        (Some(_), true) => "  custom profile",
+                        (Some(_), false) => "  uses global default",
+                    };
+                    Line::from(vec![
+                        Span::raw(name.clone()),
+                        Span::styled(note, Style::new().fg(t.dim)),
+                    ])
+                })
+                .collect();
+            draw_list(f, app, inner, &items, sel, true);
+        }
+        Modal::TemplatePick { sel } => {
+            let block = panel(&t, " Start from a template ".into())
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let notes = [
+                "Xbox pad passthrough, right pad = mouse",
+                "Gamepad + gyro → right stick while LT held",
+                "WASD, mouse look, gyro aim on LT",
+                "Gamepad with sticks swapped",
+            ];
+            let items: Vec<Line<'static>> = crate::mapper::TEMPLATES
+                .iter()
+                .zip(notes)
+                .map(|(n, d)| {
+                    Line::from(vec![
+                        Span::raw(n.to_string()),
+                        Span::styled(format!("  {}", d), Style::new().fg(t.dim)),
+                    ])
+                })
+                .collect();
+            let [list, warn] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+            draw_list(f, app, list, &items, sel, true);
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    "Replaces this profile's current mapping.",
+                    Style::new().fg(t.danger),
+                )),
+                warn,
+            );
+        }
+        Modal::PresetPick { entries, sel } => {
+            let block =
+                panel(&t, " Control presets ".into()).style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            f.render_widget(block, rect);
+            let items: Vec<Line<'static>> = entries
+                .iter()
+                .map(|e| {
+                    let current = e.name == app.controls.preset;
+                    Line::from(vec![
+                        Span::raw(e.name.clone()),
+                        Span::styled(
+                            if e.builtin { "  built-in" } else { "  custom" },
+                            Style::new().fg(t.dim),
+                        ),
+                        Span::styled(
+                            if current { "  ● current" } else { "" },
+                            Style::new().fg(t.ok),
+                        ),
+                    ])
+                })
+                .collect();
+            draw_list(f, app, inner, &items, sel, true);
+        }
+        Modal::ExePick {
+            draft,
+            candidates,
+            sel,
+        } => {
+            let block = panel(
+                &t,
+                format!(
+                    " {} installed — which program should Play launch? ",
+                    draft.name
+                ),
+            )
+            .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let root = crate::runners::drive_c(draft.runner_kind, &draft.prefix);
+            let mut items: Vec<Line<'static>> = candidates
+                .iter()
+                .map(|p| {
+                    let rel = p.strip_prefix(&root).unwrap_or(p).display().to_string();
+                    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    Line::from(vec![
+                        Span::raw(format!("C:/{}", rel)),
+                        Span::styled(
+                            format!("  {}", downloads::human_size(size)),
+                            Style::new().fg(t.dim),
+                        ),
+                    ])
+                })
+                .collect();
+            items.push(Line::from(Span::styled(
+                "Browse for another file…",
+                Style::new().fg(t.accent),
+            )));
+            draw_list(f, app, inner, &items, sel, true);
+        }
+        Modal::FilePicker(fp) => {
+            let what = match fp.target {
+                PickTarget::FormPath => "Choose an executable or installer",
+                PickTarget::FormIcon => "Choose an icon image",
+                PickTarget::FormPrefix => {
+                    "Choose a prefix folder (press . to use the current folder)"
+                }
+                PickTarget::InstalledExe(_) => "Choose the installed game's executable",
+            };
+            let block = panel(&t, format!(" {} ", what)).style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 0,
+            });
+            rw(f, block, rect);
+            let [path_line, list] =
+                Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    truncate_left(&fp.dir.display().to_string(), path_line.width as usize),
+                    Style::new().fg(t.accent).add_modifier(BOLD),
+                )),
+                path_line,
+            );
+            let items: Vec<Line<'static>> = fp
+                .entries
+                .iter()
+                .map(|(name, _, is_dir)| {
+                    if *is_dir {
+                        Line::from(Span::styled(name.clone(), Style::new().fg(t.accent)))
+                    } else {
+                        Line::from(Span::raw(name.clone()))
+                    }
+                })
+                .collect();
+            if items.is_empty() {
+                rw(
+                    f,
+                    Paragraph::new(Span::styled("(empty)", Style::new().fg(t.dim))),
+                    list,
+                );
+            }
+            draw_list(f, app, list, &items, fp.sel, true);
+        }
+    }
+}
+
+/// Render clipped to the frame, so tiny terminals never panic.
+fn rw<W: ratatui::widgets::Widget>(f: &mut Frame, w: W, r: Rect) {
+    let r = r.intersection(f.area());
+    if r.width > 0 && r.height > 0 {
+        f.render_widget(w, r);
+    }
+}
+
+/// Lines `text` occupies when word-wrapped to `width` columns (conservative estimate).
+fn wrapped_lines(text: &str, width: usize) -> usize {
+    let width = width.max(10);
+    text.lines()
+        .map(|line| {
+            let mut rows = 1;
+            let mut col = 0;
+            for word in line.split(' ') {
+                let w = word.chars().count();
+                if col > 0 && col + 1 + w > width {
+                    rows += 1;
+                    col = 0;
+                }
+                col += if col > 0 { 1 } else { 0 } + w;
+                while col > width {
+                    rows += 1;
+                    col -= width;
+                }
+            }
+            rows
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::THEMES;
+
+    #[test]
+    fn controls_screen_shows_both_trackpads() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let root = std::env::temp_dir().join(format!("pk-ui-{}", std::process::id()));
+        std::env::set_var("PLAY_KILLER_HOME", &root);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(crate::config::Paths::new().unwrap(), tx);
+        app.images = crate::images::Images::new(crate::config::ImageMode::Ascii, root.clone());
+        app.controls = crate::controls::Controls::default();
+        app.open_controls();
+        app.pad_status = crate::controller::PadStatus {
+            backend: "SDL3",
+            name: Some("Steam Controller".into()),
+            count: 1,
+            touchpads: 2,
+            has_paddles: true,
+            fingers: vec![(0, 0.2, 0.5), (1, 0.8, 0.5)],
+            held: vec![crate::controls::PadInput::Paddle1],
+            ids: vec![(0x28de, 0x1302)],
+            has_gyro: true,
+        };
+        app.last_pad = Some((
+            crate::controls::PadInput::Touch2SwipeDown,
+            std::time::Instant::now(),
+        ));
+        let mut term = Terminal::new(TestBackend::new(160, 48)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        for needle in [
+            "left pad",
+            "right pad",
+            "SDL3 · 2 trackpads · rear paddles",
+            "Held: Rear R4 (P1)",
+            "R-pad Down → Page down",
+            "Steam Ctrl '26",
+        ] {
+            assert!(text.contains(needle), "missing {:?}\n{}", needle, text);
+        }
+        assert_eq!(text.matches('●').count(), 2, "one finger dot per trackpad");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn placeholder_sizes() {
+        for (w, h) in [(8, 4), (18, 9), (20, 13), (30, 22), (3, 1)] {
+            let art = placeholder_art("Some Game Title", w, h, &THEMES[0], true);
+            assert!(art.len() <= h as usize);
+            for l in art {
+                assert!(l.width() <= w as usize, "{}x{}", w, h);
+            }
+        }
+    }
+}

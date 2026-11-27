@@ -1,0 +1,13 @@
+# play_killer: let the logged-in user open game controllers through hidraw/USB so SDL's
+# HIDAPI drivers can read them directly (needed for touchpads, rear paddles and gyro).
+#
+# Valve (28de): Steam Controller (2015), Steam Controller (2026, "Triton") incl. its
+# wireless dongles 28de:1304 / 28de:1305, and the Steam Deck.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="28de", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="28de", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", KERNELS=="*28DE:*", MODE="0660", TAG+="uaccess"
+# Sony (054c): DualShock 4, DualSense, DualSense Edge (USB and Bluetooth).
+KERNEL=="hidraw*", ATTRS{idVendor}=="054c", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", KERNELS=="*054C:*", MODE="0660", TAG+="uaccess"
+# uinput: lets play_killer's in-game remapper create its virtual Xbox pad, keyboard and mouse.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"

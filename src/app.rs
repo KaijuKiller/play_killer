@@ -1,0 +1,4749 @@
+//! Application state and input handling.
+
+use crate::config::{DisplayStyle, ImageMode, Paths, Settings, UiMode};
+use crate::controller::{PadSignal, PadStatus};
+use crate::controls::{self, Bind, Controls, PadInput, PresetEntry, KEY_SLOTS, PAD_SLOTS};
+use crate::diagnose;
+use crate::downloads::{self, Asset, JobHandle, SOURCES};
+use crate::images::{Images, Placement};
+use crate::library::{self, Game, Library};
+use crate::mapper::{self, Binding, Frame, GameProfile, Mapper, Out, PadState};
+use crate::runners::{self, Runner, RunnerKind};
+use crate::sgdb::{self, ImageKind, SgdbGame, SgdbImage};
+use crate::theme::{self, Theme, THEMES};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Input from keyboard, mouse and controller, normalised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Up,
+    Down,
+    Left,
+    Right,
+    Select,
+    Back,
+    Play,
+    Options,
+    Proton,
+    Add,
+    ToggleUi,
+    Quit,
+    Search,
+    Edit,
+    Delete,
+    Refresh,
+    Cover,
+    NextTab,
+    PrevTab,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Tab,
+    BackTab,
+    Char(char),
+    Backspace,
+    ClearLine,
+    Click(u16, u16),
+    RightClick(u16, u16),
+    ScrollUp(u16, u16),
+    ScrollDown(u16, u16),
+}
+
+/// Clickable regions recorded while drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    Tile(usize),
+    TopAdd,
+    TopProton,
+    TopOptions,
+    TopSearch,
+    Back,
+    Play,
+    Uninstall,
+    Cover,
+    OptionRow(usize),
+    FormRow(usize),
+    ListRow(usize),
+    ModalButton(usize),
+    Tab(usize),
+    CtlBar(usize),
+    CtlCell(usize, usize),
+    CtlTune(usize),
+    CtlTab(usize),
+    IgBar(usize),
+    IgSection(usize),
+    IgCell(usize, usize),
+    Profile,
+    ViewLog,
+}
+
+/// Results from background threads.
+pub enum AppEvent {
+    ReleasesFetched(usize, Result<Vec<Asset>, String>),
+    RunnerInstalled(String, Result<(), String>),
+    GameExited {
+        id: String,
+        secs: u64,
+        code: Option<i32>,
+    },
+    InstallerExited {
+        draft: Box<Game>,
+        code: Option<i32>,
+        secs: u64,
+    },
+    SgdbSearch(String, Result<Vec<SgdbGame>, String>),
+    SgdbImages(String, ImageKind, Result<Vec<SgdbImage>, String>),
+    SgdbThumb(String, Result<PathBuf, String>),
+    SgdbApplied {
+        game_id: String,
+        kind: ImageKind,
+        result: Result<PathBuf, String>,
+    },
+    MapperStatus {
+        game_id: String,
+        result: Result<String, String>,
+    },
+    LaunchFailed {
+        game_id: String,
+        error: String,
+        installer: bool,
+    },
+    RunnerSizes(Vec<(PathBuf, u64)>),
+    RunnerRemoved {
+        name: String,
+        result: Result<(), String>,
+    },
+    /// A game/installer process started (its process group, for Stop).
+    Started {
+        id: String,
+        pgid: i32,
+    },
+    /// Background step status (e.g. creating a prefix); None clears it.
+    Busy {
+        id: String,
+        label: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Library,
+    Details,
+    Form,
+    Proton,
+    Covers,
+    Controls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptRow {
+    UiMode,
+    Display,
+    Theme,
+    Images,
+    ProtonDl,
+    Sgdb,
+    SgdbKey,
+    Controller,
+    Controls,
+    Runners,
+    DefaultRunner,
+    Rescan,
+    Close,
+}
+
+// ---------------------------------------------------------------- form
+
+pub const F_NAME: usize = 0;
+pub const F_TYPE: usize = 1;
+pub const F_PATH: usize = 2;
+pub const F_RUNNER: usize = 3;
+pub const F_PREFIX: usize = 4;
+pub const F_ARGS: usize = 5;
+pub const F_DESC: usize = 6;
+pub const F_ICON: usize = 7;
+pub const F_SAVE: usize = 8;
+pub const F_CANCEL: usize = 9;
+pub const FORM_ROWS: usize = 10;
+
+#[derive(Debug, Clone, Default)]
+pub struct Form {
+    pub editing: Option<String>,
+    pub name: String,
+    pub installer: bool,
+    pub path: String,
+    pub runner: usize,
+    pub prefix: String,
+    pub args: String,
+    pub description: String,
+    pub icon: String,
+    pub focus: usize,
+}
+
+impl Form {
+    pub fn is_text(i: usize) -> bool {
+        matches!(i, F_NAME | F_PATH | F_PREFIX | F_ARGS | F_DESC | F_ICON)
+    }
+    fn field_mut(&mut self, i: usize) -> Option<&mut String> {
+        Some(match i {
+            F_NAME => &mut self.name,
+            F_PATH => &mut self.path,
+            F_PREFIX => &mut self.prefix,
+            F_ARGS => &mut self.args,
+            F_DESC => &mut self.description,
+            F_ICON => &mut self.icon,
+            _ => return None,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- modals
+
+#[derive(Debug, Clone)]
+pub enum PickTarget {
+    FormPath,
+    FormIcon,
+    FormPrefix,
+    InstalledExe(Box<Game>),
+}
+
+#[derive(Debug, Clone)]
+pub struct FilePicker {
+    pub dir: PathBuf,
+    pub entries: Vec<(String, PathBuf, bool)>,
+    pub sel: usize,
+    pub target: PickTarget,
+    pub exts: &'static [&'static str],
+    pub dirs_only: bool,
+}
+
+impl FilePicker {
+    pub fn new(
+        dir: PathBuf,
+        target: PickTarget,
+        exts: &'static [&'static str],
+        dirs_only: bool,
+    ) -> Self {
+        let mut fp = FilePicker {
+            dir,
+            entries: vec![],
+            sel: 0,
+            target,
+            exts,
+            dirs_only,
+        };
+        fp.refresh();
+        fp
+    }
+
+    pub fn refresh(&mut self) {
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for e in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push((format!("{}/", name), p, true));
+            } else if !self.dirs_only {
+                let lower = name.to_lowercase();
+                if self.exts.is_empty() || self.exts.iter().any(|x| lower.ends_with(x)) {
+                    files.push((name, p, false));
+                }
+            }
+        }
+        dirs.sort_by_key(|d| d.0.to_lowercase());
+        files.sort_by_key(|f| f.0.to_lowercase());
+        self.entries.clear();
+        if let Some(parent) = self.dir.parent() {
+            self.entries
+                .push(("../".into(), parent.to_path_buf(), true));
+        }
+        self.entries.extend(dirs);
+        self.entries.extend(files);
+        self.sel = self.sel.min(self.entries.len().saturating_sub(1));
+    }
+
+    pub fn enter(&mut self, dir: PathBuf) {
+        let came_from = self.dir.clone();
+        self.dir = dir;
+        self.sel = 0;
+        self.refresh();
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.1 == came_from && e.0 != "../")
+        {
+            self.sel = i;
+        } else if self.entries.len() > 1 && self.entries[0].0 == "../" {
+            self.sel = 1;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ConfirmKind {
+    Uninstall {
+        id: String,
+        can_delete_prefix: bool,
+    },
+    RemoveRunner(String),
+    DeletePreset(String),
+    DeleteRunner {
+        name: String,
+        root: PathBuf,
+        games: Vec<String>,
+    },
+    /// Downloading a build for a different CPU than this PC.
+    DownloadForeign(Box<Asset>),
+}
+
+#[derive(Debug, Clone)]
+pub enum TextTarget {
+    SgdbKey,
+    SgdbSearch,
+    PresetName,
+}
+
+#[derive(Debug, Clone)]
+pub enum Modal {
+    Options,
+    FilePicker(FilePicker),
+    Confirm {
+        kind: ConfirmKind,
+        sel: usize,
+    },
+    ExePick {
+        draft: Box<Game>,
+        candidates: Vec<PathBuf>,
+        sel: usize,
+    },
+    Message {
+        title: String,
+        text: String,
+        error: bool,
+    },
+    TextEdit {
+        title: String,
+        value: String,
+        target: TextTarget,
+        secret: bool,
+    },
+    PresetPick {
+        entries: Vec<PresetEntry>,
+        sel: usize,
+    },
+    /// Choose what a binding outputs (type to filter, Tab/X to combine several).
+    OutPick {
+        target: BindRef,
+        filter: String,
+        sel: usize,
+        checked: Vec<Out>,
+    },
+    /// Choose which profile to edit: global default or a game.
+    ProfilePick {
+        entries: Vec<(Option<String>, String, bool)>,
+        sel: usize,
+    },
+    TemplatePick {
+        sel: usize,
+    },
+}
+
+impl Modal {
+    pub fn confirm_buttons(kind: &ConfirmKind) -> Vec<&'static str> {
+        match kind {
+            ConfirmKind::Uninstall {
+                can_delete_prefix: true,
+                ..
+            } => {
+                vec!["Remove from library", "Remove + delete prefix", "Cancel"]
+            }
+            ConfirmKind::Uninstall { .. } => vec!["Remove from library", "Cancel"],
+            ConfirmKind::RemoveRunner(_)
+            | ConfirmKind::DeletePreset(_)
+            | ConfirmKind::DeleteRunner { .. } => vec!["Delete", "Cancel"],
+            ConfirmKind::DownloadForeign(_) => vec!["Download anyway", "Cancel"],
+        }
+    }
+}
+
+// ---------------------------------------------------------------- proton / covers
+
+pub struct ProtonState {
+    pub tab: usize,
+    pub sel: usize,
+    pub lists: Vec<Option<Result<Vec<Asset>, String>>>,
+    pub fetching: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverStage {
+    Games,
+    Images,
+}
+
+pub struct CoverPicker {
+    pub game_id: String,
+    pub term: String,
+    pub stage: CoverStage,
+    pub kind: ImageKind,
+    pub games: Vec<SgdbGame>,
+    pub chosen: Option<SgdbGame>,
+    pub images: Vec<SgdbImage>,
+    pub sel: usize,
+    pub game_sel: usize,
+    pub loading: bool,
+    pub applying: bool,
+    pub error: Option<String>,
+    pub thumbs: HashMap<String, PathBuf>,
+    pub pending: HashSet<String>,
+}
+
+// ---------------------------------------------------------------- controls screen
+
+/// Focus inside the controls screen: preset bar, mapping table (row, column) or tuning list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtlFocus {
+    Bar(usize),
+    Table(usize, usize),
+    Tune(usize),
+}
+
+pub const CTL_BAR: [&str; 4] = ["Presets ▾", "Save as…", "Delete preset", "Reset"];
+pub const CTL_COLS: usize = KEY_SLOTS + PAD_SLOTS;
+pub const TUNE_ROWS: usize = 9;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Capture {
+    pub row: usize,
+    pub col: usize,
+    pub started: Instant,
+}
+
+pub const CAPTURE_SECS: u64 = 5;
+
+// ---------------------------------------------------------------- in-game controls tab
+
+pub const IG_SECTIONS: [&str; 4] = ["Buttons", "Sticks & triggers", "Trackpads", "Gyro"];
+pub const IG_BAR_LEN: usize = 6;
+pub const DIRS: [&str; 4] = ["Up", "Down", "Left", "Right"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgFocus {
+    Bar(usize),
+    Sections(usize),
+    Row(usize, usize),
+}
+
+/// Where a binding lives inside a game profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindRef {
+    Button(PadInput),
+    Shift(PadInput),
+    StickDir(usize, usize),
+    TrigSoft(usize),
+    TrigFull(usize),
+    TouchDir(usize, usize),
+}
+
+/// One editable row of the in-game tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgRow {
+    ShiftButton,
+    Button(PadInput),
+    StickMode(usize),
+    StickDz(usize),
+    StickSens(usize),
+    StickCurve(usize),
+    StickInvert(usize),
+    StickDir(usize, usize),
+    TrigMode(usize),
+    TrigThr(usize),
+    TrigSoft(usize),
+    TrigFull(usize),
+    TouchMode(usize),
+    TouchSens(usize),
+    TouchDir(usize, usize),
+    GyroAct,
+    GyroButton,
+    GyroOut,
+    GyroSensX,
+    GyroSensY,
+    GyroAxis,
+    GyroInvX,
+    GyroInvY,
+    GyroDz,
+}
+
+impl IgRow {
+    pub fn bind(self) -> Option<BindRef> {
+        Some(match self {
+            IgRow::StickDir(s, d) => BindRef::StickDir(s, d),
+            IgRow::TrigSoft(s) => BindRef::TrigSoft(s),
+            IgRow::TrigFull(s) => BindRef::TrigFull(s),
+            IgRow::TouchDir(p, d) => BindRef::TouchDir(p, d),
+            IgRow::Button(p) => BindRef::Button(p),
+            _ => return None,
+        })
+    }
+}
+
+fn binding_mut(p: &mut GameProfile, r: BindRef) -> &mut Binding {
+    match r {
+        BindRef::Button(b) => p.buttons.entry(b).or_default(),
+        BindRef::Shift(b) => p.shift.entry(b).or_default(),
+        BindRef::StickDir(s, d) => &mut p.sticks[s].dirs[d],
+        BindRef::TrigSoft(s) => &mut p.triggers[s].soft,
+        BindRef::TrigFull(s) => &mut p.triggers[s].full,
+        BindRef::TouchDir(t, d) => &mut p.touch[t].dirs[d],
+    }
+}
+
+pub fn binding_of(p: &GameProfile, r: BindRef) -> Binding {
+    match r {
+        BindRef::Button(b) => p.buttons.get(&b).cloned().unwrap_or_default(),
+        BindRef::Shift(b) => p.shift.get(&b).cloned().unwrap_or_default(),
+        BindRef::StickDir(s, d) => p.sticks[s].dirs[d].clone(),
+        BindRef::TrigSoft(s) => p.triggers[s].soft.clone(),
+        BindRef::TrigFull(s) => p.triggers[s].full.clone(),
+        BindRef::TouchDir(t, d) => p.touch[t].dirs[d].clone(),
+    }
+}
+
+fn cycle<T: Copy + PartialEq>(all: &[T], cur: T, fwd: bool) -> T {
+    let n = all.len();
+    let i = all.iter().position(|x| *x == cur).unwrap_or(0);
+    all[if fwd { (i + 1) % n } else { (i + n - 1) % n }]
+}
+
+/// Ids for the virtual Xbox pad, avoiding a clash with a real pad that has the same ids.
+pub fn virtual_ids(real: &[(u16, u16)]) -> (u16, u16) {
+    [(0x045e, 0x028e), (0x045e, 0x02ea), (0x045e, 0x02d1)]
+        .into_iter()
+        .find(|id| !real.contains(id))
+        .unwrap_or((0x045e, 0x028e))
+}
+
+/// Picker entries for the output chooser: (output or None for "clear", label).
+pub fn out_items(filter: &str) -> Vec<(Option<Out>, String)> {
+    let f = filter.to_lowercase();
+    let mut v = vec![(None, "— None (clear) —".to_string())];
+    for o in mapper::all_outputs() {
+        let label = match &o {
+            Out::Key(k) => format!("Key {}", k),
+            other => other.label(),
+        };
+        if f.is_empty() || label.to_lowercase().contains(&f) {
+            v.push((Some(o), label));
+        }
+    }
+    if !f.is_empty() {
+        v.retain(|(o, _)| o.is_some());
+    }
+    v
+}
+
+// ---------------------------------------------------------------- launching
+
+/// A command ready to run plus what's needed to explain a failure.
+pub struct Prepared {
+    pub cmd: std::process::Command,
+    pub log: PathBuf,
+    pub warnings: Vec<diagnose::Problem>,
+    /// First-run Wine prefix setup (`wineboot --init`), run with a time limit before `cmd`.
+    pub init: Option<std::process::Command>,
+    pub ws: Option<WsKill>,
+}
+
+/// How to stop every Wine process of a prefix (`wineserver -k`).
+#[derive(Debug, Clone)]
+pub struct WsKill {
+    pub bin: PathBuf,
+    pub prefix: PathBuf,
+}
+
+impl WsKill {
+    pub fn kill(&self) {
+        let _ = std::process::Command::new(&self.bin)
+            .arg("-k")
+            .env("WINEPREFIX", &self.prefix)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Time allowed for creating a new Wine prefix before it's treated as hung
+/// (PLAY_KILLER_PREFIX_TIMEOUT=<seconds> overrides it).
+pub fn prefix_init_timeout() -> Duration {
+    let secs = std::env::var("PLAY_KILLER_PREFIX_TIMEOUT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(240);
+    Duration::from_secs(secs)
+}
+
+/// Start `cmd` in its own process group (so Stop can end everything it spawns) and report it.
+fn spawn_tracked(
+    cmd: &mut std::process::Command,
+    id: &str,
+    tx: &Sender<AppEvent>,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+    let child = cmd.spawn()?;
+    let _ = tx.send(AppEvent::Started {
+        id: id.to_string(),
+        pgid: child.id() as i32,
+    });
+    Ok(child)
+}
+
+/// Run first-time prefix setup with a time limit. Err carries an explanation.
+#[allow(clippy::too_many_arguments)]
+fn run_prefix_init(
+    init: Option<std::process::Command>,
+    id: &str,
+    tx: &Sender<AppEvent>,
+    ws: &Option<WsKill>,
+    log: &Path,
+    kind: RunnerKind,
+    prefix: &Path,
+    ia32: Option<bool>,
+    needs32: bool,
+) -> Result<(), String> {
+    let Some(mut init) = init else { return Ok(()) };
+    let _ = tx.send(AppEvent::Busy {
+        id: id.to_string(),
+        label: Some("Creating the Wine prefix (first run)".into()),
+    });
+    let done = |tx: &Sender<AppEvent>| {
+        let _ = tx.send(AppEvent::Busy {
+            id: id.to_string(),
+            label: None,
+        });
+    };
+    let mut child = match spawn_tracked(&mut init, id, tx) {
+        Ok(c) => c,
+        Err(e) => {
+            done(tx);
+            let program = PathBuf::from(init.get_program());
+            return Err(diagnose::describe(&[diagnose::explain_spawn(
+                &e, &program, kind,
+            )]));
+        }
+    };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                done(tx);
+                if status.success() || prefix.join("system.reg").exists() {
+                    return Ok(());
+                }
+                let text = fs::read(log)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                let mut problems = diagnose::explain(status.code(), &text, kind, prefix, ia32);
+                problems.insert(0, diagnose::Problem {
+                    severity: diagnose::Severity::Error,
+                    what: format!("Creating the Wine prefix failed (wineboot exit code {})", status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into())),
+                    fix: "See below. Deleting the half-made prefix folder and trying another Wine build usually helps.".into(),
+                });
+                return Err(failure_text(&problems, log));
+            }
+            Ok(None) if start.elapsed() > prefix_init_timeout() => {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                if let Some(w) = ws {
+                    w.kill();
+                }
+                done(tx);
+                let mut problems = Vec::new();
+                if ia32 == Some(false) && needs32 {
+                    problems.push(diagnose::ia32_problem(diagnose::Severity::Error));
+                }
+                problems.push(diagnose::Problem {
+                    severity: diagnose::Severity::Error,
+                    what: format!("Creating the Wine prefix didn't finish within {}, so play_killer stopped it", {
+                        let t = prefix_init_timeout().as_secs();
+                        if t >= 120 { format!("{} minutes", t / 60) } else { format!("{} seconds", t) }
+                    }),
+                    fix: format!(
+                        "This Wine build appears to hang on your system. Try 'System wine' (sudo pacman -S wine) or a Kron4ek '…-wow64' build (press E to change the runner), then delete the half-made prefix: rm -rf '{}'",
+                        prefix.display()
+                    ),
+                });
+                return Err(failure_text(&problems, log));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(250)),
+            Err(e) => {
+                done(tx);
+                return Err(format!("Couldn't watch the prefix setup: {}", e));
+            }
+        }
+    }
+}
+
+/// The wineserver binary and WINEPREFIX that control a game's Wine processes.
+pub fn wineserver_for(g: &Game) -> Option<WsKill> {
+    match g.runner_kind {
+        RunnerKind::Wine => {
+            let local = g
+                .runner
+                .parent()
+                .map(|d| d.join("wineserver"))
+                .filter(|p| p.is_file());
+            local
+                .or_else(|| runners::which("wineserver"))
+                .map(|bin| WsKill {
+                    bin,
+                    prefix: g.prefix.clone(),
+                })
+        }
+        RunnerKind::Proton => diagnose::proton_wine(&g.runner)
+            .and_then(|w| w.parent().map(|d| d.join("wineserver")))
+            .filter(|p| p.is_file())
+            .map(|bin| WsKill {
+                bin,
+                prefix: g.prefix.join("pfx"),
+            }),
+    }
+}
+
+/// Problems + log location + last log lines, for a message box.
+pub fn failure_text(problems: &[diagnose::Problem], log: &Path) -> String {
+    let mut msg = diagnose::describe(problems);
+    msg.push_str(&format!("\n\nFull log: {}", log.display()));
+    let tail = diagnose::log_tail(log, 9);
+    if !tail.is_empty() {
+        msg.push_str("\nLast lines:\n");
+        for l in tail {
+            msg.push_str(&format!("  {}\n", l));
+        }
+    }
+    msg
+}
+
+/// Kept for each running game/installer so a quick failure can be explained.
+#[derive(Debug, Clone)]
+pub struct RunInfo {
+    pub log: PathBuf,
+    pub warnings: Vec<diagnose::Problem>,
+    pub kind: RunnerKind,
+    pub prefix: PathBuf,
+    pub ws: Option<WsKill>,
+}
+
+// ---------------------------------------------------------------- app
+
+pub struct App {
+    pub paths: Paths,
+    pub settings: Settings,
+    pub theme: Theme,
+    pub library: Library,
+    pub runners: Vec<Runner>,
+    pub ui_mode: UiMode,
+    pub screen: Screen,
+    pub modal: Option<Modal>,
+
+    pub sel: usize,
+    pub grid_scroll: usize,
+    pub grid_cols: usize,
+    pub grid_rows_vis: usize,
+    pub top_focus: Option<usize>,
+    pub filter: String,
+    pub searching: bool,
+
+    pub detail_id: String,
+    pub detail_sel: usize,
+    pub form: Form,
+    pub options_sel: usize,
+    pub proton: ProtonState,
+    pub covers: Option<CoverPicker>,
+    pub jobs: Vec<JobHandle>,
+    pub installed: HashMap<String, PathBuf>,
+    pub running: HashMap<String, Instant>,
+    pub installing: Option<String>,
+    pub toast: Option<(String, Instant, bool)>,
+    pub controller_info: Option<String>,
+    pub controls: Controls,
+    pub ctl_focus: CtlFocus,
+    pub capture: Option<Capture>,
+    pub ctl_return: Screen,
+    pub pad_status: PadStatus,
+    pub last_pad: Option<(PadInput, Instant)>,
+    pub last_key: Option<(String, Instant)>,
+    /// Set when SDL must be re-initialised (e.g. Steam Controller HIDAPI toggled).
+    pub controller_restart: bool,
+    /// The launcher releases the controller while the in-game mapper owns it.
+    pub controller_suspended: bool,
+    pub mapper_game: Option<String>,
+    pub run_info: HashMap<String, RunInfo>,
+    /// Scroll offset of the open message box.
+    pub message_scroll: u16,
+    /// Can this kernel run 32-bit programs? (probed once, lazily)
+    pub ia32: Option<Option<bool>>,
+    /// Process groups of running games/installers, for Stop.
+    pub pgids: HashMap<String, i32>,
+    pub stopping: HashSet<String>,
+    pub busy: HashMap<String, (String, Instant)>,
+    pub installing_id: Option<String>,
+    /// Disk usage of installed runners (filled in the background).
+    pub runner_sizes: HashMap<PathBuf, u64>,
+    pub removing_runner: Option<String>,
+    pub pad_state: PadState,
+    /// 0 = launcher menu controls, 1 = in-game controls.
+    pub ctl_tab: usize,
+    pub ig_target: Option<String>,
+    pub ig_profile: GameProfile,
+    pub ig_section: usize,
+    pub ig_focus: IgFocus,
+    pub ig_preview: Mapper,
+    pub ig_frame: Frame,
+    pub ig_mouse_rate: (f32, f32),
+    pub ig_wheel_at: Option<(i32, Instant)>,
+    ig_last: Instant,
+
+    pub hits: Vec<(Rect, Hit)>,
+    pub modal_hits_from: usize,
+    pub placements: Vec<Placement>,
+    pub occluder: Option<Rect>,
+    pub images: Images,
+
+    pub tx: Sender<AppEvent>,
+    pub quit: bool,
+}
+
+/// Index of the "Installed" tab on the Wine & Proton screen (after the download sources).
+pub const INSTALLED_TAB: usize = SOURCES.len();
+
+pub const EXE_EXTS: &[&str] = &[".exe", ".msi", ".bat", ".lnk"];
+pub const IMG_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".ico", ".bmp", ".gif"];
+
+impl App {
+    pub fn new(paths: Paths, tx: Sender<AppEvent>) -> App {
+        let settings = Settings::load(&paths);
+        let library = Library::load(&paths);
+        let runners = runners::detect(&paths);
+        let installed = downloads::load_installed(&paths);
+        let images = Images::new(settings.image_mode, paths.cache.clone());
+        App {
+            theme: theme::by_name(&settings.theme),
+            ui_mode: settings.default_ui_mode,
+            settings,
+            library,
+            runners,
+            screen: Screen::Library,
+            modal: None,
+            sel: 0,
+            grid_scroll: 0,
+            grid_cols: 1,
+            grid_rows_vis: 1,
+            top_focus: None,
+            filter: String::new(),
+            searching: false,
+            detail_id: String::new(),
+            detail_sel: 0,
+            form: Form::default(),
+            options_sel: 0,
+            proton: ProtonState {
+                tab: 0,
+                sel: 0,
+                lists: SOURCES.iter().map(|_| None).collect(),
+                fetching: SOURCES.iter().map(|_| false).collect(),
+            },
+            covers: None,
+            jobs: Vec::new(),
+            installed,
+            running: HashMap::new(),
+            installing: None,
+            toast: None,
+            controller_info: None,
+            controls: Controls::load(&paths),
+            ctl_focus: CtlFocus::Table(0, 0),
+            capture: None,
+            ctl_return: Screen::Library,
+            pad_status: PadStatus::default(),
+            last_pad: None,
+            last_key: None,
+            controller_restart: false,
+            controller_suspended: false,
+            mapper_game: None,
+            run_info: HashMap::new(),
+            message_scroll: 0,
+            ia32: None,
+            pgids: HashMap::new(),
+            stopping: HashSet::new(),
+            busy: HashMap::new(),
+            installing_id: None,
+            runner_sizes: HashMap::new(),
+            removing_runner: None,
+            pad_state: PadState::default(),
+            ctl_tab: 0,
+            ig_target: None,
+            ig_profile: GameProfile::default(),
+            ig_section: 0,
+            ig_focus: IgFocus::Row(0, 0),
+            ig_preview: Mapper::new(GameProfile::default()),
+            ig_frame: Frame::default(),
+            ig_mouse_rate: (0.0, 0.0),
+            ig_wheel_at: None,
+            ig_last: Instant::now(),
+            hits: Vec::new(),
+            modal_hits_from: usize::MAX,
+            placements: Vec::new(),
+            occluder: None,
+            images,
+            paths,
+            tx,
+            quit: false,
+        }
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    pub fn tenfoot(&self) -> bool {
+        self.ui_mode == UiMode::TenFoot
+    }
+
+    pub fn visible(&self) -> Vec<usize> {
+        let f = self.filter.to_lowercase();
+        self.library
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| f.is_empty() || g.name.to_lowercase().contains(&f))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn selected_game(&self) -> Option<&Game> {
+        self.visible()
+            .get(self.sel)
+            .map(|&i| &self.library.games[i])
+    }
+
+    pub fn detail_game(&self) -> Option<&Game> {
+        self.library.get(&self.detail_id)
+    }
+
+    pub fn top_buttons(&self) -> Vec<Hit> {
+        let mut v = vec![Hit::TopSearch, Hit::TopAdd];
+        if self.settings.proton_downloads {
+            v.push(Hit::TopProton);
+        }
+        v.push(Hit::TopOptions);
+        v
+    }
+
+    pub fn detail_buttons(&self) -> Vec<Hit> {
+        let mut v = vec![Hit::Play, Hit::Uninstall, Hit::Profile, Hit::ViewLog];
+        if self.settings.steamgriddb {
+            v.push(Hit::Cover);
+        }
+        v
+    }
+
+    pub fn option_rows(&self) -> Vec<OptRow> {
+        let mut v = vec![
+            OptRow::UiMode,
+            OptRow::Display,
+            OptRow::Theme,
+            OptRow::Images,
+            OptRow::ProtonDl,
+            OptRow::Sgdb,
+        ];
+        if self.settings.steamgriddb {
+            v.push(OptRow::SgdbKey);
+        }
+        v.extend([
+            OptRow::Controller,
+            OptRow::Controls,
+            OptRow::Runners,
+            OptRow::DefaultRunner,
+            OptRow::Rescan,
+            OptRow::Close,
+        ]);
+        v
+    }
+
+    pub fn runner_name(&self, path: &Path) -> String {
+        self.runners
+            .iter()
+            .find(|r| r.path == path)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "none".into())
+            })
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>, error: bool) {
+        self.toast = Some((msg.into(), Instant::now(), error));
+    }
+
+    fn error(&mut self, title: &str, text: impl Into<String>) {
+        self.message_scroll = 0;
+        self.modal = Some(Modal::Message {
+            title: title.into(),
+            text: text.into(),
+            error: true,
+        });
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save(&self.paths) {
+            self.toast(format!("Could not save settings: {}", e), true);
+        }
+    }
+
+    fn save_library(&mut self) {
+        self.library.sort();
+        if let Err(e) = self.library.save(&self.paths) {
+            self.toast(format!("Could not save library: {}", e), true);
+        }
+    }
+
+    fn spawn<F>(&self, f: F)
+    where
+        F: FnOnce() -> AppEvent + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+    }
+
+    fn select_game_id(&mut self, id: &str) {
+        let vis = self.visible();
+        if let Some(pos) = vis.iter().position(|&i| self.library.games[i].id == id) {
+            self.sel = pos;
+        }
+    }
+
+    pub fn rescan_runners(&mut self) {
+        self.runners = runners::detect(&self.paths);
+        self.installed = downloads::load_installed(&self.paths);
+    }
+
+    /// True when keystrokes should be treated as text rather than hotkeys.
+    pub fn wants_text(&self) -> bool {
+        match &self.modal {
+            Some(Modal::TextEdit { .. })
+            | Some(Modal::FilePicker(_))
+            | Some(Modal::OutPick { .. }) => true,
+            Some(_) => false,
+            None => match self.screen {
+                Screen::Form => Form::is_text(self.form.focus),
+                Screen::Library => self.searching,
+                _ => false,
+            },
+        }
+    }
+
+    // ------------------------------------------------------------ dispatch
+
+    pub fn dispatch(&mut self, a: Action) {
+        match a {
+            Action::ToggleUi => {
+                self.ui_mode = self.ui_mode.toggle();
+                self.toast(format!("{} UI", self.ui_mode.label()), false);
+                return;
+            }
+            Action::Click(x, y) => {
+                if self.capture.take().is_some() {
+                    self.toast("Binding cancelled", false);
+                    return;
+                }
+                return self.click(x, y);
+            }
+            Action::RightClick(x, y) => return self.right_click(x, y),
+            Action::ScrollUp(..) => return self.dispatch(Action::Up),
+            Action::ScrollDown(..) => return self.dispatch(Action::Down),
+            _ => {}
+        }
+        if let Some(m) = self.modal.take() {
+            let keep = self.modal_action(m, a);
+            if self.modal.is_none() {
+                self.modal = keep;
+            }
+            return;
+        }
+        match self.screen {
+            Screen::Library => self.library_action(a),
+            Screen::Details => self.details_action(a),
+            Screen::Form => self.form_action(a),
+            Screen::Proton => self.proton_action(a),
+            Screen::Covers => self.covers_action(a),
+            Screen::Controls => self.controls_action(a),
+        }
+    }
+
+    fn click(&mut self, x: u16, y: u16) {
+        let start = if self.modal.is_some() {
+            self.modal_hits_from.min(self.hits.len())
+        } else {
+            0
+        };
+        let hit = self.hits[start..]
+            .iter()
+            .rev()
+            .find(|(r, _)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            .map(|(_, h)| *h);
+        match (hit, self.modal.take()) {
+            (None, Some(Modal::Options)) => {}
+            (None, Some(m)) => self.modal = Some(m),
+            (Some(h), Some(m)) => {
+                let keep = self.modal_click(m, h);
+                if self.modal.is_none() {
+                    self.modal = keep;
+                }
+            }
+            (Some(h), None) => self.activate(h, true),
+            (None, None) => {}
+        }
+    }
+
+    /// Run whatever a button / tile does. `mouse` means it came from a click.
+    fn activate(&mut self, h: Hit, mouse: bool) {
+        match h {
+            Hit::Tile(i) => {
+                self.top_focus = None;
+                if mouse && self.sel != i && !self.tenfoot() {
+                    self.sel = i;
+                } else {
+                    self.sel = i;
+                    self.open_details();
+                }
+            }
+            Hit::TopAdd => self.open_form(None),
+            Hit::TopProton => self.open_proton(),
+            Hit::TopOptions => self.modal = Some(Modal::Options),
+            Hit::TopSearch => {
+                self.screen = Screen::Library;
+                self.searching = true;
+                self.top_focus = None;
+            }
+            Hit::Back => self.go_back(),
+            Hit::Play => {
+                self.detail_sel = 0;
+                let id = self.detail_id.clone();
+                if self.running.contains_key(&id) {
+                    self.stop_run(&id);
+                } else {
+                    self.launch(&id);
+                }
+            }
+            Hit::Uninstall => {
+                self.detail_sel = self
+                    .detail_buttons()
+                    .iter()
+                    .position(|h| *h == Hit::Uninstall)
+                    .unwrap_or(0);
+                let id = self.detail_id.clone();
+                self.confirm_uninstall(&id);
+            }
+            Hit::Cover => {
+                self.detail_sel = self
+                    .detail_buttons()
+                    .iter()
+                    .position(|h| *h == Hit::Cover)
+                    .unwrap_or(0);
+                let id = self.detail_id.clone();
+                self.open_covers(&id);
+            }
+            Hit::Profile => {
+                self.detail_sel = self
+                    .detail_buttons()
+                    .iter()
+                    .position(|h| *h == Hit::Profile)
+                    .unwrap_or(0);
+                let id = self.detail_id.clone();
+                self.open_ingame(Some(id));
+            }
+            Hit::ViewLog => {
+                self.detail_sel = self
+                    .detail_buttons()
+                    .iter()
+                    .position(|h| *h == Hit::ViewLog)
+                    .unwrap_or(0);
+                let id = self.detail_id.clone();
+                self.show_log(&id);
+            }
+            Hit::CtlTab(i) => self.set_ctl_tab(i),
+            Hit::IgBar(i) => {
+                self.ig_focus = IgFocus::Bar(i);
+                self.ingame_action(Action::Select);
+            }
+            Hit::IgSection(i) => {
+                self.ig_section = i;
+                self.ig_focus = IgFocus::Sections(i);
+            }
+            Hit::IgCell(r, c) => {
+                self.ig_focus = IgFocus::Row(r, c);
+                self.ingame_action(Action::Select);
+            }
+            Hit::FormRow(i) => {
+                if self.form.focus == i || !Form::is_text(i) {
+                    self.form.focus = i;
+                    self.form_activate();
+                } else {
+                    self.form.focus = i;
+                }
+            }
+            Hit::ListRow(i) => match self.screen {
+                Screen::Proton => {
+                    if self.proton.sel == i {
+                        if self.proton.tab == INSTALLED_TAB {
+                            self.confirm_delete_runner();
+                        } else {
+                            self.proton_download();
+                        }
+                    }
+                    self.proton.sel = i;
+                }
+                Screen::Covers => {
+                    let already = self.covers.as_ref().map(|c| match c.stage {
+                        CoverStage::Games => c.game_sel == i,
+                        CoverStage::Images => c.sel == i,
+                    });
+                    if let Some(c) = self.covers.as_mut() {
+                        match c.stage {
+                            CoverStage::Games => c.game_sel = i,
+                            CoverStage::Images => c.sel = i,
+                        }
+                    }
+                    if already == Some(true) {
+                        self.covers_action(Action::Select);
+                    }
+                }
+                _ => {}
+            },
+            Hit::Tab(i) => match self.screen {
+                Screen::Proton => {
+                    let tabs = self.proton_tabs();
+                    let t = tabs.get(i).copied().unwrap_or(INSTALLED_TAB);
+                    self.set_proton_tab(t);
+                }
+                Screen::Covers => {
+                    let kind = if i == 0 {
+                        ImageKind::Cover
+                    } else {
+                        ImageKind::Icon
+                    };
+                    self.set_cover_kind(kind);
+                }
+                _ => {}
+            },
+            Hit::CtlBar(i) => {
+                self.ctl_focus = CtlFocus::Bar(i);
+                self.controls_action(Action::Select);
+            }
+            Hit::CtlCell(r, c) => {
+                self.ctl_focus = CtlFocus::Table(r, c);
+                self.start_capture(r, c);
+            }
+            Hit::CtlTune(i) => {
+                self.ctl_focus = CtlFocus::Tune(i);
+                self.adjust_tuning(i, true);
+            }
+            Hit::OptionRow(_) | Hit::ModalButton(_) => {}
+        }
+    }
+
+    fn go_back(&mut self) {
+        match self.screen {
+            Screen::Library => {}
+            Screen::Details | Screen::Proton => self.screen = Screen::Library,
+            Screen::Controls => {
+                self.capture = None;
+                self.screen = self.ctl_return;
+                self.modal = Some(Modal::Options);
+            }
+            Screen::Form => {
+                self.screen = if self.form.editing.is_some() {
+                    Screen::Details
+                } else {
+                    Screen::Library
+                }
+            }
+            Screen::Covers => {
+                let back_to_games = self
+                    .covers
+                    .as_ref()
+                    .map(|c| c.stage == CoverStage::Images && c.games.len() > 1)
+                    .unwrap_or(false);
+                if back_to_games {
+                    if let Some(c) = self.covers.as_mut() {
+                        c.stage = CoverStage::Games;
+                        c.error = None;
+                    }
+                } else {
+                    self.covers = None;
+                    self.screen = Screen::Details;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ library
+
+    fn library_action(&mut self, a: Action) {
+        let len = self.visible().len();
+        if self.searching {
+            match a {
+                Action::Char(c) => {
+                    self.filter.push(c);
+                    self.sel = 0;
+                }
+                Action::Backspace => {
+                    self.filter.pop();
+                    self.sel = 0;
+                }
+                Action::ClearLine => self.filter.clear(),
+                Action::Select | Action::Down | Action::Tab => self.searching = false,
+                Action::Back => {
+                    self.searching = false;
+                    self.filter.clear();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(tf) = self.top_focus {
+            let btns = self.top_buttons();
+            let tf = tf.min(btns.len() - 1);
+            match a {
+                Action::Left | Action::BackTab => self.top_focus = Some(tf.saturating_sub(1)),
+                Action::Right | Action::Tab => self.top_focus = Some((tf + 1).min(btns.len() - 1)),
+                Action::Down | Action::Back => self.top_focus = None,
+                Action::Select => self.activate(btns[tf], false),
+                Action::Up => {}
+                _ => self.library_global(a),
+            }
+            return;
+        }
+        let cols = self.grid_cols.max(1);
+        let page = cols * self.grid_rows_vis.max(1);
+        match a {
+            Action::Up => {
+                if self.sel < cols {
+                    self.top_focus = Some(self.top_buttons().len() - 1);
+                } else {
+                    self.sel -= cols;
+                }
+            }
+            Action::Down => {
+                if self.sel + cols < len {
+                    self.sel += cols;
+                } else if len > 0 && self.sel / cols < (len - 1) / cols {
+                    self.sel = len - 1;
+                }
+            }
+            Action::Left => self.sel = self.sel.saturating_sub(1),
+            Action::Right | Action::Tab => {
+                if self.sel + 1 < len {
+                    self.sel += 1
+                }
+            }
+            Action::BackTab => self.sel = self.sel.saturating_sub(1),
+            Action::PageUp => self.sel = self.sel.saturating_sub(page),
+            Action::PageDown => self.sel = (self.sel + page).min(len.saturating_sub(1)),
+            Action::Home => self.sel = 0,
+            Action::End => self.sel = len.saturating_sub(1),
+            Action::Select => {
+                if len == 0 {
+                    self.open_form(None);
+                } else {
+                    self.open_details();
+                }
+            }
+            Action::Back => {
+                if !self.filter.is_empty() {
+                    self.filter.clear();
+                }
+            }
+            _ => self.library_global(a),
+        }
+    }
+
+    /// Hotkeys available from the library regardless of focus.
+    fn library_global(&mut self, a: Action) {
+        match a {
+            Action::Options => self.modal = Some(Modal::Options),
+            Action::Proton => self.open_proton(),
+            Action::Add => self.open_form(None),
+            Action::Search => {
+                self.top_focus = None;
+                self.searching = true;
+            }
+            Action::Quit => self.quit = true,
+            Action::Play => {
+                if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
+                    self.launch(&id);
+                }
+            }
+            Action::Refresh => {
+                self.rescan_runners();
+                self.toast(format!("Found {} runners", self.runners.len()), false);
+            }
+            Action::Edit => {
+                if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
+                    self.open_form(Some(&id));
+                }
+            }
+            Action::Delete => {
+                if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
+                    self.confirm_uninstall(&id);
+                }
+            }
+            Action::Cover => {
+                if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
+                    self.detail_id = id.clone();
+                    self.open_covers(&id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_details(&mut self) {
+        if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
+            self.detail_id = id;
+            self.detail_sel = 0;
+            self.screen = Screen::Details;
+        }
+    }
+
+    // ------------------------------------------------------------ details
+
+    fn details_action(&mut self, a: Action) {
+        let btns = self.detail_buttons();
+        match a {
+            Action::Up | Action::Left | Action::BackTab => {
+                self.detail_sel = self.detail_sel.saturating_sub(1)
+            }
+            Action::Down | Action::Right | Action::Tab => {
+                self.detail_sel = (self.detail_sel + 1).min(btns.len() - 1)
+            }
+            Action::Select => {
+                let h = btns[self.detail_sel.min(btns.len() - 1)];
+                self.activate(h, false);
+            }
+            Action::Back | Action::Quit => self.screen = Screen::Library,
+            Action::Play => {
+                let id = self.detail_id.clone();
+                self.launch(&id);
+            }
+            Action::Edit => {
+                let id = self.detail_id.clone();
+                self.open_form(Some(&id));
+            }
+            Action::Delete => {
+                let id = self.detail_id.clone();
+                self.confirm_uninstall(&id);
+            }
+            Action::Cover => {
+                if self.settings.steamgriddb {
+                    let id = self.detail_id.clone();
+                    self.open_covers(&id);
+                }
+            }
+            Action::Options => self.modal = Some(Modal::Options),
+            Action::Proton => self.open_proton(),
+            _ => {}
+        }
+    }
+
+    fn confirm_uninstall(&mut self, id: &str) {
+        let Some(g) = self.library.get(id) else {
+            return;
+        };
+        let root = self.paths.prefixes();
+        let can = g.prefix.starts_with(&root) && g.prefix != root && g.prefix.exists();
+        self.modal = Some(Modal::Confirm {
+            kind: ConfirmKind::Uninstall {
+                id: id.into(),
+                can_delete_prefix: can,
+            },
+            sel: 0,
+        });
+    }
+
+    fn uninstall(&mut self, id: &str, delete_prefix: bool) {
+        let Some(pos) = self.library.games.iter().position(|g| g.id == id) else {
+            return;
+        };
+        let g = self.library.games.remove(pos);
+        for p in [&g.cover, &g.icon].into_iter().flatten() {
+            if p.starts_with(self.paths.covers()) || p.starts_with(self.paths.icons()) {
+                let _ = fs::remove_file(p);
+            }
+        }
+        let mut msg = format!("Removed {}", g.name);
+        if delete_prefix {
+            let root = self.paths.prefixes();
+            if g.prefix.starts_with(&root) && g.prefix != root {
+                match fs::remove_dir_all(&g.prefix) {
+                    Ok(_) => msg.push_str(" and deleted its prefix"),
+                    Err(e) => {
+                        msg = format!("Removed {}, but deleting the prefix failed: {}", g.name, e)
+                    }
+                }
+            }
+        }
+        self.save_library();
+        self.screen = Screen::Library;
+        self.sel = self.sel.min(self.visible().len().saturating_sub(1));
+        self.toast(msg, false);
+    }
+
+    // ------------------------------------------------------------ launching
+
+    pub fn launch(&mut self, id: &str) {
+        let Some(g) = self.library.get(id).cloned() else {
+            return;
+        };
+        if self.running.contains_key(id) {
+            self.toast(format!("{} is already running", g.name), false);
+            return;
+        }
+        self.ensure_ia32();
+        let prepared = match self.prepare_run(&g, &g.exe, &g.args) {
+            Ok(p) => p,
+            Err(problems) => {
+                return self.error(
+                    &format!("Can't launch {}", g.name),
+                    format!(
+                        "play_killer checked the setup before starting and found:\n\n{}",
+                        diagnose::describe(&problems)
+                    ),
+                )
+            }
+        };
+        let program = PathBuf::from(prepared.cmd.get_program());
+        let mut cmd = prepared.cmd;
+        let init = prepared.init;
+        let ws = prepared.ws.clone();
+        let log_path = prepared.log.clone();
+        let prefix = g.prefix.clone();
+        let ia32 = self.ia32.flatten();
+        let needs32 = diagnose::needs_32bit_host(g.runner_kind, &g.runner);
+        self.run_info.insert(
+            g.id.clone(),
+            RunInfo {
+                log: prepared.log,
+                warnings: prepared.warnings,
+                kind: g.runner_kind,
+                prefix: g.prefix.clone(),
+                ws: prepared.ws,
+            },
+        );
+
+        // In-game remapping: a helper process owns the controller while the game runs.
+        let profile = mapper::effective(&self.paths, &g.id);
+        let supported = cfg!(all(target_os = "linux", feature = "controller"));
+        let mut remap = self.settings.ingame_remap && profile.enabled && supported;
+        if remap && self.mapper_game.is_some() {
+            self.toast(
+                "Another remapped game is running — launching this one without remapping",
+                false,
+            );
+            remap = false;
+        }
+        let (vid, pid) = virtual_ids(&self.pad_status.ids);
+        let mut mapper_cmd = None;
+        if remap {
+            let pf = self.paths.cache.join(format!("mapper-{}.json", g.id));
+            let log = fs::File::create(self.paths.logs().join("mapper.log"));
+            // PLAY_KILLER_MAPPER_EXE lets tests (or packagers) substitute the helper binary.
+            let exe = std::env::var_os("PLAY_KILLER_MAPPER_EXE")
+                .map(PathBuf::from)
+                .map(Ok)
+                .unwrap_or_else(std::env::current_exe);
+            match (serde_json::to_string(&profile), exe, log) {
+                (Ok(json), Ok(exe), Ok(log)) if fs::write(&pf, &json).is_ok() => {
+                    let mut c = std::process::Command::new(exe);
+                    c.arg("--mapper")
+                        .arg(&pf)
+                        .arg(format!("{:04x}", vid))
+                        .arg(format!("{:04x}", pid));
+                    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+                    mapper_cmd = Some(c);
+                    self.controller_suspended = true;
+                    self.mapper_game = Some(g.id.clone());
+                }
+                _ => self.toast("Could not prepare controller remapping", true),
+            }
+        }
+        // Plain Wine reads Sony/Valve pads through hidraw unless told not to (done once per prefix).
+        let marker = g.prefix.join(".play_killer_winebus");
+        let wine_reg = (mapper_cmd.is_some()
+            && g.runner_kind == RunnerKind::Wine
+            && !marker.exists())
+        .then(|| {
+            let mut c = std::process::Command::new(&g.runner);
+            c.env("WINEPREFIX", &g.prefix)
+                .args([
+                    "reg",
+                    "add",
+                    r"HKLM\System\CurrentControlSet\Services\winebus",
+                    "/v",
+                    "DisableHidraw",
+                    "/t",
+                    "REG_DWORD",
+                    "/d",
+                    "1",
+                    "/f",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            c
+        });
+        let virtual_pad = profile.virtual_pad;
+        let kind = g.runner_kind;
+
+        self.running.insert(g.id.clone(), Instant::now());
+        if let Some(gm) = self.library.get_mut(id) {
+            gm.last_played = Some(library::now());
+        }
+        self.save_library();
+        self.toast(format!("Launching {}…", g.name), false);
+        let id = g.id.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let mut helper = None;
+            if let Some(mut mc) = mapper_cmd {
+                match start_mapper(&mut mc) {
+                    Ok((child, msg)) => {
+                        let except = if virtual_pad {
+                            format!("0x{:04x}/0x{:04x}", vid, pid)
+                        } else {
+                            "0x0000/0x0000".into()
+                        };
+                        // The game's SDL (native, Wine's winebus and Proton) only sees the virtual pad.
+                        cmd.env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", except);
+                        cmd.env("PROTON_DISABLE_HIDRAW", "1");
+                        cmd.env("PROTON_ENABLE_HIDRAW", "0");
+                        if let Some(mut r) = wine_reg {
+                            if r.status().map(|s| s.success()).unwrap_or(false) {
+                                let _ = fs::write(&marker, "DisableHidraw=1\n");
+                            }
+                        }
+                        let _ = tx.send(AppEvent::MapperStatus {
+                            game_id: id.clone(),
+                            result: Ok(msg),
+                        });
+                        helper = Some(child);
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::MapperStatus {
+                            game_id: id.clone(),
+                            result: Err(e),
+                        });
+                    }
+                }
+            }
+            let stop_helper = |helper: Option<std::process::Child>| {
+                if let Some(mut h) = helper {
+                    let _ = h.kill();
+                    let _ = h.wait();
+                }
+            };
+            if let Err(e) =
+                run_prefix_init(init, &id, &tx, &ws, &log_path, kind, &prefix, ia32, needs32)
+            {
+                stop_helper(helper);
+                let _ = tx.send(AppEvent::LaunchFailed {
+                    game_id: id,
+                    error: e,
+                    installer: false,
+                });
+                return;
+            }
+            let started = Instant::now();
+            match spawn_tracked(&mut cmd, &id, &tx) {
+                Ok(mut child) => {
+                    let code = child.wait().ok().and_then(|s| s.code());
+                    stop_helper(helper);
+                    let _ = tx.send(AppEvent::GameExited {
+                        id,
+                        secs: started.elapsed().as_secs(),
+                        code,
+                    });
+                }
+                Err(e) => {
+                    stop_helper(helper);
+                    let p = diagnose::explain_spawn(&e, &program, kind);
+                    let _ = tx.send(AppEvent::LaunchFailed {
+                        game_id: id,
+                        error: diagnose::describe(&[p]),
+                        installer: false,
+                    });
+                }
+            }
+        });
+    }
+
+    /// Check the setup and build (but don't start) the command that runs `exe` for game `g`.
+    /// Output goes to the game's log, which starts with a header describing the launch.
+    fn prepare_run(
+        &self,
+        g: &Game,
+        exe: &Path,
+        args: &str,
+    ) -> Result<Prepared, Vec<diagnose::Problem>> {
+        let ia32 = self.ia32.flatten();
+        let arch = self
+            .runners
+            .iter()
+            .find(|r| r.path == g.runner)
+            .and_then(|r| r.arch)
+            .or_else(|| runners::detect_arch(g.runner_kind, &g.runner, &g.runner));
+        let problems = diagnose::preflight(&diagnose::Check {
+            kind: g.runner_kind,
+            runner: &g.runner,
+            exe,
+            prefix: &g.prefix,
+            ia32,
+            arch,
+        });
+        if problems
+            .iter()
+            .any(|p| p.severity == diagnose::Severity::Error)
+        {
+            return Err(problems);
+        }
+        let io_problem = |what: String, e: std::io::Error| {
+            vec![diagnose::Problem {
+                severity: diagnose::Severity::Error,
+                what: format!("{}: {}", what, e),
+                fix: "Check the permissions of play_killer's data folder (and that the disk isn't full or read-only).".into(),
+            }]
+        };
+        fs::create_dir_all(&g.prefix).map_err(|e| {
+            io_problem(
+                format!("Couldn't create the prefix {}", g.prefix.display()),
+                e,
+            )
+        })?;
+        let log_path = self
+            .paths
+            .logs()
+            .join(format!("{}.log", library::slug(&g.name)));
+        let mut log = fs::File::create(&log_path).map_err(|e| {
+            io_problem(format!("Couldn't create the log {}", log_path.display()), e)
+        })?;
+        let mut cmd = runners::build_command(
+            g.runner_kind,
+            &g.runner,
+            exe,
+            &library::split_args(args),
+            &g.prefix,
+            &self.paths,
+        );
+        let mut env_notes = Vec::new();
+        if std::env::var_os("WINEDEBUG").is_none() {
+            // Keep real errors in the log but drop Wine's flood of "fixme" lines.
+            cmd.env("WINEDEBUG", "fixme-all");
+        }
+        if g.runner_kind == RunnerKind::Proton {
+            if let Some(dir) = diagnose::proton_python_path(&g.runner, &self.paths.data) {
+                // GE-Proton imports python-filelock, which Arch doesn't install by default.
+                let mut pp = std::ffi::OsString::from(dir.as_os_str());
+                if let Some(old) = std::env::var_os("PYTHONPATH").filter(|o| !o.is_empty()) {
+                    pp.push(":");
+                    pp.push(old);
+                }
+                cmd.env("PYTHONPATH", &pp);
+                env_notes.push(format!(
+                    "python-filelock isn't installed; using play_killer's built-in replacement ({}). Installing python-filelock is also fine.",
+                    dir.join("filelock.py").display()
+                ));
+            }
+        }
+        {
+            use std::io::Write;
+            let envs: Vec<String> = cmd
+                .get_envs()
+                .filter_map(|(k, v)| {
+                    v.map(|v| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+                })
+                .collect();
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let _ = writeln!(
+                log,
+                "# play_killer {} — {}",
+                env!("CARGO_PKG_VERSION"),
+                library::format_date(library::now())
+            );
+            let _ = writeln!(log, "# game:    {}", g.name);
+            let _ = writeln!(
+                log,
+                "# runner:  {} ({})",
+                g.runner.display(),
+                g.runner_kind.label()
+            );
+            let _ = writeln!(log, "# prefix:  {}", g.prefix.display());
+            let _ = writeln!(
+                log,
+                "# command: {} {}",
+                cmd.get_program().to_string_lossy(),
+                args.join(" ")
+            );
+            let _ = writeln!(
+                log,
+                "# workdir: {}",
+                cmd.get_current_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default()
+            );
+            let _ = writeln!(log, "# env:     {}", envs.join(" "));
+            for n in &env_notes {
+                let _ = writeln!(log, "# note:    {}", n);
+            }
+            for p in &problems {
+                let _ = writeln!(log, "# warning: {} → {}", p.what, p.fix);
+            }
+            let _ = writeln!(log, "#");
+        }
+        // A brand-new plain-Wine prefix is set up first, separately and with a time limit, so a hang
+        // is caught. Mono/Gecko prompts are skipped there: they can sit hidden behind Wine's
+        // "updating configuration" window and look like a hang (Wine offers them again when a
+        // program actually needs them).
+        let init = if g.runner_kind == RunnerKind::Wine && !g.prefix.join("system.reg").exists() {
+            let mut c = std::process::Command::new(&g.runner);
+            c.args(["wineboot", "--init"]).env("WINEPREFIX", &g.prefix);
+            let overrides = match std::env::var("WINEDLLOVERRIDES") {
+                Ok(v) if !v.is_empty() => format!("mscoree,mshtml=;{}", v),
+                _ => "mscoree,mshtml=".to_string(),
+            };
+            c.env("WINEDLLOVERRIDES", overrides);
+            if std::env::var_os("WINEDEBUG").is_none() {
+                c.env("WINEDEBUG", "fixme-all");
+            }
+            let o1 = log
+                .try_clone()
+                .map_err(|e| io_problem("Couldn't open the log".into(), e))?;
+            let o2 = log
+                .try_clone()
+                .map_err(|e| io_problem("Couldn't open the log".into(), e))?;
+            c.stdin(Stdio::null()).stdout(o1).stderr(o2);
+            {
+                use std::io::Write;
+                let _ = writeln!(log, "# step 1: creating the Wine prefix: {} wineboot --init  (WINEDLLOVERRIDES=mscoree,mshtml=)", g.runner.display());
+            }
+            Some(c)
+        } else {
+            None
+        };
+        let out = log
+            .try_clone()
+            .map_err(|e| io_problem("Couldn't open the log".into(), e))?;
+        cmd.stdin(Stdio::null()).stdout(out).stderr(log);
+        Ok(Prepared {
+            cmd,
+            log: log_path,
+            warnings: problems,
+            init,
+            ws: wineserver_for(g),
+        })
+    }
+
+    fn ensure_ia32(&mut self) {
+        if self.ia32.is_none() {
+            self.ia32 = Some(diagnose::probe_32bit(&self.paths.cache));
+        }
+    }
+
+    /// Stop a running game or installer: SIGTERM its process group, then SIGKILL and
+    /// `wineserver -k` a moment later.
+    pub fn stop_run(&mut self, id: &str) {
+        let Some(&pg) = self.pgids.get(id) else {
+            self.toast("Nothing to stop yet — it's still starting", false);
+            return;
+        };
+        self.stopping.insert(id.to_string());
+        unsafe {
+            libc::kill(-pg, libc::SIGTERM);
+        }
+        let ws = self.run_info.get(id).and_then(|i| i.ws.clone());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            unsafe {
+                libc::kill(-pg, libc::SIGKILL);
+            }
+            if let Some(w) = ws {
+                w.kill();
+            }
+        });
+        self.toast("Stopping…", false);
+    }
+
+    /// Show a detailed explanation of a failed run.
+    fn show_failure(&mut self, title: String, code: Option<i32>, info: &RunInfo) {
+        let text = fs::read(&info.log)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let mut problems =
+            diagnose::explain(code, &text, info.kind, &info.prefix, self.ia32.flatten());
+        problems.extend(info.warnings.iter().cloned());
+        self.error(&title, failure_text(&problems, &info.log));
+    }
+
+    /// Show the end of a game's last log (details page → View log).
+    pub fn show_log(&mut self, id: &str) {
+        let Some(g) = self.library.get(id) else {
+            return;
+        };
+        let path = self
+            .paths
+            .logs()
+            .join(format!("{}.log", library::slug(&g.name)));
+        let tail = diagnose::log_tail(&path, 14);
+        let text = if tail.is_empty() {
+            format!(
+                "No log yet — it's written when the game runs.\n\n{}",
+                path.display()
+            )
+        } else {
+            format!("{}\n\n{}", path.display(), tail.join("\n"))
+        };
+        self.message_scroll = 0;
+        self.modal = Some(Modal::Message {
+            title: format!("Last log: {}", g.name),
+            text,
+            error: false,
+        });
+    }
+
+    // ------------------------------------------------------------ add / edit form
+
+    pub fn open_form(&mut self, edit: Option<&str>) {
+        self.top_focus = None;
+        let default_runner = self
+            .settings
+            .default_runner
+            .as_ref()
+            .and_then(|p| {
+                self.runners
+                    .iter()
+                    .position(|r| &r.path == p && r.compatible())
+            })
+            .unwrap_or(0);
+        self.form = match edit.and_then(|id| self.library.get(id)) {
+            Some(g) => Form {
+                editing: Some(g.id.clone()),
+                name: g.name.clone(),
+                installer: false,
+                path: g.exe.display().to_string(),
+                runner: self
+                    .runners
+                    .iter()
+                    .position(|r| r.path == g.runner)
+                    .unwrap_or(default_runner),
+                prefix: g.prefix.display().to_string(),
+                args: g.args.clone(),
+                description: g.description.clone(),
+                icon: g
+                    .icon
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+                focus: F_NAME,
+            },
+            None => Form {
+                runner: default_runner,
+                focus: F_PATH,
+                ..Form::default()
+            },
+        };
+        self.screen = Screen::Form;
+    }
+
+    fn form_action(&mut self, a: Action) {
+        let focus = self.form.focus;
+        match a {
+            Action::Up | Action::BackTab => {
+                self.form.focus = if focus == 0 { FORM_ROWS - 1 } else { focus - 1 };
+                if self.form.editing.is_some() && self.form.focus == F_TYPE {
+                    self.form.focus = F_NAME;
+                }
+            }
+            Action::Down | Action::Tab => {
+                self.form.focus = (focus + 1) % FORM_ROWS;
+                if self.form.editing.is_some() && self.form.focus == F_TYPE {
+                    self.form.focus = F_PATH;
+                }
+            }
+            Action::Left | Action::Right => {
+                let fwd = a == Action::Right;
+                match focus {
+                    F_TYPE if self.form.editing.is_none() => {
+                        self.form.installer = !self.form.installer
+                    }
+                    F_RUNNER if !self.runners.is_empty() => {
+                        let n = self.runners.len();
+                        self.form.runner = if fwd {
+                            (self.form.runner + 1) % n
+                        } else {
+                            (self.form.runner + n - 1) % n
+                        };
+                    }
+                    F_SAVE if !fwd => self.form.focus = F_CANCEL,
+                    F_SAVE => self.form.focus = F_CANCEL,
+                    F_CANCEL => self.form.focus = F_SAVE,
+                    _ => {}
+                }
+            }
+            Action::Char(c) => {
+                if let Some(f) = self.form.field_mut(focus) {
+                    f.push(c);
+                }
+            }
+            Action::Backspace => {
+                if let Some(f) = self.form.field_mut(focus) {
+                    f.pop();
+                }
+            }
+            Action::ClearLine => {
+                if let Some(f) = self.form.field_mut(focus) {
+                    f.clear();
+                }
+            }
+            Action::Select => self.form_activate(),
+            Action::Back => self.go_back(),
+            Action::Options => self.modal = Some(Modal::Options),
+            _ => {}
+        }
+    }
+
+    fn picker_start(&self, current: &str) -> PathBuf {
+        let p = PathBuf::from(shellexpand(current));
+        if p.is_dir() {
+            return p;
+        }
+        if let Some(parent) = p
+            .parent()
+            .filter(|d| d.is_dir() && !d.as_os_str().is_empty())
+        {
+            return parent.to_path_buf();
+        }
+        dirs::download_dir()
+            .filter(|d| d.is_dir())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    fn form_activate(&mut self) {
+        match self.form.focus {
+            F_TYPE if self.form.editing.is_none() => self.form.installer = !self.form.installer,
+            F_RUNNER if !self.runners.is_empty() => {
+                self.form.runner = (self.form.runner + 1) % self.runners.len()
+            }
+            F_PATH => {
+                let start = self.picker_start(&self.form.path);
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::FormPath,
+                    EXE_EXTS,
+                    false,
+                )));
+            }
+            F_ICON => {
+                let start = self.picker_start(&self.form.icon);
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::FormIcon,
+                    IMG_EXTS,
+                    false,
+                )));
+            }
+            F_PREFIX => {
+                let start = if self.form.prefix.is_empty() {
+                    self.paths.prefixes()
+                } else {
+                    self.picker_start(&self.form.prefix)
+                };
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::FormPrefix,
+                    &[],
+                    true,
+                )));
+            }
+            F_SAVE => self.form_submit(),
+            F_CANCEL => self.go_back(),
+            _ => self.form.focus = (self.form.focus + 1) % FORM_ROWS,
+        }
+    }
+
+    fn form_submit(&mut self) {
+        let f = self.form.clone();
+        let path = PathBuf::from(shellexpand(f.path.trim()));
+        if !path.is_file() {
+            return self.error(
+                "Missing file",
+                if f.path.trim().is_empty() {
+                    "Choose an executable or installer first.".to_string()
+                } else {
+                    format!("File not found:\n{}", path.display())
+                },
+            );
+        }
+        if let Some(r) = self.runners.get(f.runner).filter(|r| !r.compatible()) {
+            let p = diagnose::arch_problem(r.kind, r.arch.unwrap_or(runners::Arch::Other(0)));
+            return self.error(
+                &format!("{} can't run on this PC", r.name),
+                format!("{}\n   → Use ←/→ on the Wine/Proton row to pick another build. Builds for this PC are listed first.", p.what),
+            );
+        }
+        let Some(runner) = self.runners.get(f.runner).cloned() else {
+            return self.error(
+                "No runner",
+                "No Wine or Proton installation was found.\n\nInstall wine, or enable \"Proton downloads\" in Options and download GE-Proton.",
+            );
+        };
+        let mut name = f.name.trim().to_string();
+        if name.is_empty() {
+            name = pretty_name(&path);
+        }
+        let prefix = if f.prefix.trim().is_empty() {
+            self.paths.prefixes().join(library::slug(&name))
+        } else {
+            PathBuf::from(shellexpand(f.prefix.trim()))
+        };
+        let icon = Some(f.icon.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(shellexpand(s)));
+
+        if let Some(id) = f.editing.clone() {
+            if let Some(g) = self.library.get_mut(&id) {
+                g.name = name.clone();
+                g.exe = path;
+                g.runner = runner.path.clone();
+                g.runner_kind = runner.kind;
+                g.prefix = prefix;
+                g.args = f.args.trim().to_string();
+                g.description = f.description.trim().to_string();
+                if g.icon != icon {
+                    if let Some(p) = &icon {
+                        self.images.invalidate(p);
+                    }
+                    g.icon = icon;
+                }
+            }
+            self.save_library();
+            self.detail_id = id;
+            self.screen = Screen::Details;
+            self.toast(format!("Saved {}", name), false);
+            return;
+        }
+
+        let game = Game {
+            id: library::new_id(),
+            name: name.clone(),
+            description: f.description.trim().to_string(),
+            exe: path.clone(),
+            args: f.args.trim().to_string(),
+            runner: runner.path.clone(),
+            runner_kind: runner.kind,
+            prefix,
+            icon,
+            cover: None,
+            added: library::now(),
+            last_played: None,
+            playtime_secs: 0,
+        };
+
+        if f.installer {
+            if self.installing.is_some() {
+                return self.error("Busy", "Another installer is still running.");
+            }
+            self.ensure_ia32();
+            let prepared = match self.prepare_run(&game, &path, "") {
+                Ok(p) => p,
+                Err(problems) => {
+                    return self.error(
+                        "Can't run the installer",
+                        format!(
+                            "play_killer checked the setup before starting and found:\n\n{}",
+                            diagnose::describe(&problems)
+                        ),
+                    )
+                }
+            };
+            let program = PathBuf::from(prepared.cmd.get_program());
+            let mut cmd = prepared.cmd;
+            let init = prepared.init;
+            let ws = prepared.ws.clone();
+            let log_path = prepared.log.clone();
+            let ia32 = self.ia32.flatten();
+            let needs32 = diagnose::needs_32bit_host(game.runner_kind, &game.runner);
+            let kind = game.runner_kind;
+            self.installing = Some(game.name.clone());
+            self.installing_id = Some(game.id.clone());
+            self.run_info.insert(
+                game.id.clone(),
+                RunInfo {
+                    log: prepared.log,
+                    warnings: prepared.warnings,
+                    kind,
+                    prefix: game.prefix.clone(),
+                    ws: prepared.ws,
+                },
+            );
+            self.screen = Screen::Library;
+            self.toast(format!("Running installer for {}… finish it, then pick the game's .exe (Ctrl+K stops it)", game.name), false);
+            let tx = self.tx.clone();
+            let draft = Box::new(game);
+            thread::spawn(move || {
+                let id = draft.id.clone();
+                if let Err(e) = run_prefix_init(
+                    init,
+                    &id,
+                    &tx,
+                    &ws,
+                    &log_path,
+                    kind,
+                    &draft.prefix,
+                    ia32,
+                    needs32,
+                ) {
+                    let _ = tx.send(AppEvent::LaunchFailed {
+                        game_id: id,
+                        error: e,
+                        installer: true,
+                    });
+                    return;
+                }
+                let started = Instant::now();
+                match spawn_tracked(&mut cmd, &id, &tx) {
+                    Ok(mut child) => {
+                        let code = child.wait().ok().and_then(|s| s.code());
+                        let _ = tx.send(AppEvent::InstallerExited {
+                            draft,
+                            code,
+                            secs: started.elapsed().as_secs(),
+                        });
+                    }
+                    Err(e) => {
+                        let p = diagnose::explain_spawn(&e, &program, kind);
+                        let _ = tx.send(AppEvent::LaunchFailed {
+                            game_id: id,
+                            error: diagnose::describe(&[p]),
+                            installer: true,
+                        });
+                    }
+                }
+            });
+        } else {
+            let id = game.id.clone();
+            self.library.games.push(game);
+            self.save_library();
+            self.filter.clear();
+            self.select_game_id(&id);
+            self.detail_id = id;
+            self.detail_sel = 0;
+            self.screen = Screen::Details;
+            self.toast(format!("Added {}", name), false);
+        }
+    }
+
+    fn finish_install(&mut self, mut draft: Game, exe: PathBuf) {
+        draft.exe = exe;
+        let id = draft.id.clone();
+        let name = draft.name.clone();
+        self.library.games.push(draft);
+        self.save_library();
+        self.filter.clear();
+        self.select_game_id(&id);
+        self.detail_id = id;
+        self.detail_sel = 0;
+        self.screen = Screen::Details;
+        self.toast(format!("Installed {}", name), false);
+    }
+
+    // ------------------------------------------------------------ options
+
+    fn change_option(&mut self, fwd: bool) {
+        let rows = self.option_rows();
+        self.options_sel = self.options_sel.min(rows.len() - 1);
+        match rows[self.options_sel] {
+            OptRow::UiMode => {
+                self.settings.default_ui_mode = self.settings.default_ui_mode.toggle();
+                self.ui_mode = self.settings.default_ui_mode;
+            }
+            OptRow::Display => self.settings.display_style = self.settings.display_style.toggle(),
+            OptRow::Theme => {
+                let n = THEMES.len();
+                let i = theme::index_of(&self.settings.theme);
+                let i = if fwd { (i + 1) % n } else { (i + n - 1) % n };
+                self.settings.theme = THEMES[i].name.into();
+                self.theme = THEMES[i];
+            }
+            OptRow::Images => {
+                self.settings.image_mode = if fwd {
+                    self.settings.image_mode.next()
+                } else {
+                    self.settings.image_mode.prev()
+                };
+                self.images = Images::new(self.settings.image_mode, self.paths.cache.clone());
+            }
+            OptRow::ProtonDl => {
+                self.settings.proton_downloads = !self.settings.proton_downloads;
+                if !self.settings.proton_downloads && self.screen == Screen::Proton {
+                    self.screen = Screen::Library;
+                }
+            }
+            OptRow::Sgdb => {
+                self.settings.steamgriddb = !self.settings.steamgriddb;
+                if self.settings.steamgriddb && self.settings.steamgriddb_key.is_empty() {
+                    self.toast(
+                        "Add your SteamGridDB API key (steamgriddb.com → Preferences → API)",
+                        false,
+                    );
+                }
+            }
+            OptRow::SgdbKey => {
+                self.modal = Some(Modal::TextEdit {
+                    title: "SteamGridDB API key".into(),
+                    value: self.settings.steamgriddb_key.clone(),
+                    target: TextTarget::SgdbKey,
+                    secret: true,
+                });
+            }
+            OptRow::Controller => self.settings.controller = !self.settings.controller,
+            OptRow::Controls => {
+                self.open_controls();
+                self.modal = None;
+            }
+            OptRow::Runners => {
+                self.open_runners();
+                self.modal = None;
+            }
+            OptRow::DefaultRunner => {
+                let mut choices: Vec<Option<PathBuf>> = vec![None];
+                choices.extend(self.runners.iter().map(|r| Some(r.path.clone())));
+                let n = choices.len();
+                let i = choices
+                    .iter()
+                    .position(|c| *c == self.settings.default_runner)
+                    .unwrap_or(0);
+                let i = if fwd { (i + 1) % n } else { (i + n - 1) % n };
+                self.settings.default_runner = choices[i].clone();
+            }
+            OptRow::Rescan => {
+                self.rescan_runners();
+                self.toast(
+                    format!("Found {} Wine/Proton runners", self.runners.len()),
+                    false,
+                );
+            }
+            OptRow::Close => {}
+        }
+        self.save_settings();
+    }
+
+    // ------------------------------------------------------------ modals
+
+    fn modal_click(&mut self, m: Modal, h: Hit) -> Option<Modal> {
+        match (m, h) {
+            (Modal::Options, Hit::OptionRow(i)) => {
+                self.options_sel = i;
+                if self.option_rows().get(i) == Some(&OptRow::Close) {
+                    return None;
+                }
+                self.change_option(true);
+                if matches!(
+                    self.option_rows().get(i),
+                    Some(&OptRow::Controls) | Some(&OptRow::Runners)
+                ) {
+                    return None;
+                }
+                Some(Modal::Options)
+            }
+            (Modal::FilePicker(mut fp), Hit::ListRow(i)) => {
+                if fp.sel == i {
+                    return self.modal_action(Modal::FilePicker(fp), Action::Select);
+                }
+                fp.sel = i;
+                Some(Modal::FilePicker(fp))
+            }
+            (
+                Modal::OutPick {
+                    target,
+                    filter,
+                    sel,
+                    checked,
+                },
+                Hit::ListRow(i),
+            ) => {
+                let m = Modal::OutPick {
+                    target,
+                    filter,
+                    sel: i,
+                    checked,
+                };
+                if sel == i {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
+            (Modal::ProfilePick { entries, sel }, Hit::ListRow(i)) => {
+                let m = Modal::ProfilePick { entries, sel: i };
+                if sel == i {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
+            (Modal::TemplatePick { sel }, Hit::ListRow(i)) => {
+                if sel == i {
+                    self.modal_action(Modal::TemplatePick { sel: i }, Action::Select)
+                } else {
+                    Some(Modal::TemplatePick { sel: i })
+                }
+            }
+            (Modal::PresetPick { entries, sel }, Hit::ListRow(i)) => {
+                let m = Modal::PresetPick { entries, sel: i };
+                if sel == i {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
+            (
+                Modal::ExePick {
+                    draft,
+                    candidates,
+                    sel,
+                },
+                Hit::ListRow(i),
+            ) => {
+                let m = Modal::ExePick {
+                    draft,
+                    candidates,
+                    sel: i,
+                };
+                if sel == i {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
+            (Modal::Confirm { kind, .. }, Hit::ModalButton(i)) => {
+                self.modal_action(Modal::Confirm { kind, sel: i }, Action::Select)
+            }
+            (m @ Modal::FilePicker(_), Hit::ModalButton(i))
+            | (m @ Modal::TextEdit { .. }, Hit::ModalButton(i))
+            | (m @ Modal::Message { .. }, Hit::ModalButton(i)) => {
+                self.modal_action(m, if i == 0 { Action::Select } else { Action::Back })
+            }
+            (m, _) => Some(m),
+        }
+    }
+
+    fn modal_action(&mut self, m: Modal, a: Action) -> Option<Modal> {
+        match m {
+            Modal::Options => {
+                let n = self.option_rows().len();
+                match a {
+                    Action::Up => self.options_sel = (self.options_sel + n - 1) % n,
+                    Action::Down | Action::Tab => self.options_sel = (self.options_sel + 1) % n,
+                    Action::Left => self.change_option(false),
+                    Action::Right => self.change_option(true),
+                    Action::Select => {
+                        if self.option_rows()[self.options_sel.min(n - 1)] == OptRow::Close {
+                            return None;
+                        }
+                        self.change_option(true);
+                        if matches!(
+                            self.option_rows()[self.options_sel.min(n - 1)],
+                            OptRow::Controls | OptRow::Runners
+                        ) {
+                            return None;
+                        }
+                    }
+                    Action::Back | Action::Options | Action::Quit => return None,
+                    _ => {}
+                }
+                Some(Modal::Options)
+            }
+            Modal::Message { title, text, error } => {
+                match a {
+                    Action::Select | Action::Back | Action::Quit => return None,
+                    Action::Up => self.message_scroll = self.message_scroll.saturating_sub(1),
+                    Action::Down => self.message_scroll = self.message_scroll.saturating_add(1),
+                    Action::PageUp => self.message_scroll = self.message_scroll.saturating_sub(10),
+                    Action::PageDown => {
+                        self.message_scroll = self.message_scroll.saturating_add(10)
+                    }
+                    Action::Home => self.message_scroll = 0,
+                    _ => {}
+                }
+                Some(Modal::Message { title, text, error })
+            }
+            Modal::Confirm { kind, sel } => {
+                let n = Modal::confirm_buttons(&kind).len();
+                match a {
+                    Action::Left | Action::Up | Action::BackTab => Some(Modal::Confirm {
+                        kind,
+                        sel: sel.saturating_sub(1),
+                    }),
+                    Action::Right | Action::Down | Action::Tab => Some(Modal::Confirm {
+                        kind,
+                        sel: (sel + 1).min(n - 1),
+                    }),
+                    Action::Back | Action::Quit => None,
+                    Action::Select => {
+                        let label = Modal::confirm_buttons(&kind)[sel.min(n - 1)];
+                        match (&kind, label) {
+                            (_, "Cancel") => {}
+                            (ConfirmKind::Uninstall { id, .. }, l) => {
+                                let id = id.clone();
+                                self.uninstall(&id, l.contains("prefix"));
+                            }
+                            (ConfirmKind::DeleteRunner { name, root, .. }, _) => {
+                                let (name, root) = (name.clone(), root.clone());
+                                self.removing_runner = Some(name.clone());
+                                self.toast(format!("Removing {}…", name), false);
+                                self.spawn(move || AppEvent::RunnerRemoved {
+                                    name,
+                                    result: runners::remove_runner(&root)
+                                        .map_err(|e| e.to_string()),
+                                });
+                            }
+                            (ConfirmKind::DownloadForeign(asset), _) => {
+                                let a = (**asset).clone();
+                                self.start_download(a);
+                            }
+                            (ConfirmKind::DeletePreset(name), _) => {
+                                match controls::delete_preset(&self.paths, name) {
+                                    Ok(_) => {
+                                        self.toast(format!("Deleted preset \"{}\"", name), false)
+                                    }
+                                    Err(e) => self.toast(format!("Delete failed: {}", e), true),
+                                }
+                            }
+                            (ConfirmKind::RemoveRunner(asset), _) => {
+                                match downloads::remove_installed(&self.paths, asset) {
+                                    Ok(_) => self.toast("Runner deleted", false),
+                                    Err(e) => self.toast(format!("Delete failed: {}", e), true),
+                                }
+                                self.rescan_runners();
+                            }
+                        }
+                        None
+                    }
+                    _ => Some(Modal::Confirm { kind, sel }),
+                }
+            }
+            Modal::TextEdit {
+                title,
+                mut value,
+                target,
+                secret,
+            } => {
+                match a {
+                    Action::Char(c) => value.push(c),
+                    Action::Backspace => {
+                        value.pop();
+                    }
+                    Action::ClearLine => value.clear(),
+                    Action::Back => {
+                        if matches!(target, TextTarget::SgdbKey) {
+                            return Some(Modal::Options);
+                        }
+                        return None;
+                    }
+                    Action::Select => {
+                        match target {
+                            TextTarget::SgdbKey => {
+                                self.settings.steamgriddb_key = value.trim().to_string();
+                                self.save_settings();
+                                self.toast("SteamGridDB key saved", false);
+                                return Some(Modal::Options);
+                            }
+                            TextTarget::PresetName => {
+                                let name = value.trim().to_string();
+                                match controls::save_preset(&self.paths, &name, &self.controls) {
+                                    Ok(_) => {
+                                        self.controls.preset = name.clone();
+                                        self.controls.modified = false;
+                                        self.save_controls();
+                                        self.toast(format!("Saved preset \"{}\"", name), false);
+                                    }
+                                    Err(e) => {
+                                        self.toast(e.to_string(), true);
+                                        return Some(Modal::TextEdit {
+                                            title,
+                                            value,
+                                            target,
+                                            secret,
+                                        });
+                                    }
+                                }
+                            }
+                            TextTarget::SgdbSearch => {
+                                if let Some(c) = self.covers.as_mut() {
+                                    c.term = value.trim().to_string();
+                                }
+                                self.cover_search();
+                            }
+                        }
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::TextEdit {
+                    title,
+                    value,
+                    target,
+                    secret,
+                })
+            }
+            Modal::OutPick {
+                target,
+                mut filter,
+                mut sel,
+                mut checked,
+            } => {
+                let items = out_items(&filter);
+                let n = items.len().max(1);
+                match a {
+                    Action::Up => sel = (sel + n - 1) % n,
+                    Action::Down => sel = (sel + 1) % n,
+                    Action::PageUp => sel = sel.saturating_sub(10),
+                    Action::PageDown => sel = (sel + 10).min(n - 1),
+                    Action::Home => sel = 0,
+                    Action::End => sel = n - 1,
+                    Action::Char(c) => {
+                        filter.push(c);
+                        sel = 0;
+                    }
+                    Action::Backspace => {
+                        filter.pop();
+                        sel = 0;
+                    }
+                    Action::ClearLine => filter.clear(),
+                    Action::Tab | Action::Edit => {
+                        if let Some((Some(o), _)) = items.get(sel) {
+                            if let Some(i) = checked.iter().position(|c| c == o) {
+                                checked.remove(i);
+                            } else {
+                                checked.push(o.clone());
+                            }
+                        }
+                    }
+                    Action::Back | Action::Quit => return None,
+                    Action::Select => {
+                        let outs = if !checked.is_empty() {
+                            checked
+                        } else {
+                            match items.get(sel) {
+                                Some((Some(o), _)) => vec![o.clone()],
+                                _ => vec![],
+                            }
+                        };
+                        let b = binding_mut(&mut self.ig_profile, target);
+                        b.outs = outs;
+                        if b.outs.is_empty() {
+                            b.mode = mapper::BindMode::Normal;
+                        }
+                        self.ig_save();
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::OutPick {
+                    target,
+                    filter,
+                    sel,
+                    checked,
+                })
+            }
+            Modal::ProfilePick { entries, mut sel } => {
+                let n = entries.len().max(1);
+                match a {
+                    Action::Up => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::PageUp => sel = sel.saturating_sub(10),
+                    Action::PageDown => sel = (sel + 10).min(n - 1),
+                    Action::Back | Action::Quit => return None,
+                    Action::Select => {
+                        if let Some((target, _, _)) = entries.get(sel).cloned() {
+                            self.open_ingame(target);
+                        }
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::ProfilePick { entries, sel })
+            }
+            Modal::TemplatePick { mut sel } => {
+                let n = mapper::TEMPLATES.len();
+                match a {
+                    Action::Up => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::Back | Action::Quit => return None,
+                    Action::Select => {
+                        if let Some(mut p) = mapper::template(mapper::TEMPLATES[sel]) {
+                            p.enabled = self.ig_profile.enabled;
+                            self.ig_profile = p;
+                            self.ig_save();
+                            self.toast(
+                                format!("Applied the \"{}\" template", mapper::TEMPLATES[sel]),
+                                false,
+                            );
+                        }
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::TemplatePick { sel })
+            }
+            Modal::PresetPick { entries, mut sel } => {
+                let n = entries.len().max(1);
+                match a {
+                    Action::Up => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::Back | Action::Quit => return None,
+                    Action::Delete | Action::Edit => {
+                        if let Some(e) = entries.get(sel).filter(|e| !e.builtin) {
+                            return Some(Modal::Confirm {
+                                kind: ConfirmKind::DeletePreset(e.name.clone()),
+                                sel: 1,
+                            });
+                        }
+                        self.toast("Built-in presets can't be deleted", false);
+                    }
+                    Action::Select => {
+                        if let Some(e) = entries.get(sel) {
+                            self.load_preset(&e.name.clone());
+                        }
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::PresetPick { entries, sel })
+            }
+            Modal::ExePick {
+                draft,
+                candidates,
+                mut sel,
+            } => {
+                let n = candidates.len() + 1; // + "Browse…"
+                match a {
+                    Action::Up => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::PageUp => sel = sel.saturating_sub(10),
+                    Action::PageDown => sel = (sel + 10).min(n - 1),
+                    Action::Back => {
+                        self.toast(
+                            format!("{} was not added (its prefix was kept)", draft.name),
+                            false,
+                        );
+                        return None;
+                    }
+                    Action::Select => {
+                        if sel < candidates.len() {
+                            self.finish_install(*draft, candidates[sel].clone());
+                            return None;
+                        }
+                        let start = runners::drive_c(draft.runner_kind, &draft.prefix);
+                        let start = if start.is_dir() {
+                            start
+                        } else {
+                            draft.prefix.clone()
+                        };
+                        return Some(Modal::FilePicker(FilePicker::new(
+                            start,
+                            PickTarget::InstalledExe(draft),
+                            EXE_EXTS,
+                            false,
+                        )));
+                    }
+                    _ => {}
+                }
+                Some(Modal::ExePick {
+                    draft,
+                    candidates,
+                    sel,
+                })
+            }
+            Modal::FilePicker(mut fp) => {
+                let n = fp.entries.len();
+                match a {
+                    Action::Up if n > 0 => fp.sel = (fp.sel + n - 1) % n,
+                    Action::Down | Action::Tab if n > 0 => fp.sel = (fp.sel + 1) % n,
+                    Action::PageUp => fp.sel = fp.sel.saturating_sub(10),
+                    Action::PageDown => fp.sel = (fp.sel + 10).min(n.saturating_sub(1)),
+                    Action::Home => fp.sel = 0,
+                    Action::End => fp.sel = n.saturating_sub(1),
+                    Action::Left | Action::Backspace => {
+                        if let Some(p) = fp.dir.parent().map(|p| p.to_path_buf()) {
+                            fp.enter(p);
+                        }
+                    }
+                    Action::Right => {
+                        if let Some((_, p, true)) = fp.entries.get(fp.sel).cloned() {
+                            fp.enter(p);
+                        }
+                    }
+                    Action::Char('~') => {
+                        if let Some(h) = dirs::home_dir() {
+                            fp.enter(h);
+                        }
+                    }
+                    Action::Char('.') if fp.dirs_only => {
+                        let dir = fp.dir.clone();
+                        return self.pick_done(fp.target, dir);
+                    }
+                    Action::Char(c) => {
+                        let c = c.to_lowercase().next().unwrap_or(c);
+                        let start = fp.sel + 1;
+                        let found = (0..n)
+                            .map(|k| (start + k) % n)
+                            .find(|&k| fp.entries[k].0.to_lowercase().starts_with(c));
+                        if let Some(k) = found {
+                            fp.sel = k;
+                        }
+                    }
+                    Action::Select => {
+                        if let Some((_, p, is_dir)) = fp.entries.get(fp.sel).cloned() {
+                            if is_dir {
+                                fp.enter(p);
+                            } else {
+                                return self.pick_done(fp.target, p);
+                            }
+                        } else if fp.dirs_only {
+                            let dir = fp.dir.clone();
+                            return self.pick_done(fp.target, dir);
+                        }
+                    }
+                    Action::Edit if fp.dirs_only => {
+                        let dir = fp.dir.clone();
+                        return self.pick_done(fp.target, dir);
+                    }
+                    Action::Back => {
+                        if let PickTarget::InstalledExe(d) = fp.target {
+                            self.toast(
+                                format!("{} was not added (its prefix was kept)", d.name),
+                                false,
+                            );
+                        }
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::FilePicker(fp))
+            }
+        }
+    }
+
+    fn pick_done(&mut self, target: PickTarget, p: PathBuf) -> Option<Modal> {
+        match target {
+            PickTarget::FormPath => {
+                let lower = p.to_string_lossy().to_lowercase();
+                if self.form.name.trim().is_empty() {
+                    self.form.name = pretty_name(&p);
+                }
+                if self.form.editing.is_none() {
+                    let fname = p
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    self.form.installer = lower.ends_with(".msi")
+                        || fname.contains("setup")
+                        || fname.contains("install");
+                }
+                self.form.path = p.display().to_string();
+                self.form.focus = F_RUNNER;
+            }
+            PickTarget::FormIcon => {
+                self.form.icon = p.display().to_string();
+                self.images.invalidate(&p);
+            }
+            PickTarget::FormPrefix => self.form.prefix = p.display().to_string(),
+            PickTarget::InstalledExe(draft) => self.finish_install(*draft, p),
+        }
+        None
+    }
+
+    // ------------------------------------------------------------ proton downloads
+
+    pub fn open_proton(&mut self) {
+        if !self.settings.proton_downloads {
+            return self.open_runners();
+        }
+        self.top_focus = None;
+        self.screen = Screen::Proton;
+        if self.proton.tab == INSTALLED_TAB {
+            self.measure_runners();
+        } else {
+            self.fetch_releases(self.proton.tab, false);
+        }
+    }
+
+    /// The Wine & Proton screen on its "Installed" tab.
+    pub fn open_runners(&mut self) {
+        self.top_focus = None;
+        self.screen = Screen::Proton;
+        self.proton.tab = INSTALLED_TAB;
+        self.proton.sel = 0;
+        self.rescan_runners();
+        self.measure_runners();
+    }
+
+    /// Tabs shown on the Wine & Proton screen (download sources only when downloads are on).
+    pub fn proton_tabs(&self) -> Vec<usize> {
+        if self.settings.proton_downloads {
+            (0..=INSTALLED_TAB).collect()
+        } else {
+            vec![INSTALLED_TAB]
+        }
+    }
+
+    fn measure_runners(&mut self) {
+        let roots: Vec<PathBuf> = self
+            .runners
+            .iter()
+            .filter(|r| r.base.is_some())
+            .map(|r| r.root.clone())
+            .collect();
+        self.spawn(move || {
+            AppEvent::RunnerSizes(
+                roots
+                    .iter()
+                    .map(|r| (r.clone(), runners::dir_size(r)))
+                    .collect(),
+            )
+        });
+    }
+
+    /// Games whose runner is `r`.
+    pub fn games_using(&self, r: &Runner) -> Vec<String> {
+        self.library
+            .games
+            .iter()
+            .filter(|g| g.runner == r.path)
+            .map(|g| g.name.clone())
+            .collect()
+    }
+
+    fn confirm_delete_runner(&mut self) {
+        let Some(r) = self.runners.get(self.proton.sel).cloned() else {
+            return;
+        };
+        match runners::removable_root(&r) {
+            Err(why) => self.toast(format!("{} can't be removed here: {}", r.name, why), false),
+            Ok(root) => {
+                let busy = self
+                    .library
+                    .games
+                    .iter()
+                    .any(|g| g.runner == r.path && self.running.contains_key(&g.id))
+                    || self.installing_id.is_some();
+                if busy {
+                    return self.toast(
+                        format!(
+                            "{} is in use by a running game or installer — stop it first",
+                            r.name
+                        ),
+                        true,
+                    );
+                }
+                let games = self.games_using(&r);
+                self.modal = Some(Modal::Confirm {
+                    kind: ConfirmKind::DeleteRunner {
+                        name: r.name.clone(),
+                        root,
+                        games,
+                    },
+                    sel: 1,
+                });
+            }
+        }
+    }
+
+    fn fetch_releases(&mut self, tab: usize, force: bool) {
+        if self.proton.fetching[tab] || (!force && matches!(self.proton.lists[tab], Some(Ok(_)))) {
+            return;
+        }
+        self.proton.fetching[tab] = true;
+        self.spawn(move || {
+            AppEvent::ReleasesFetched(
+                tab,
+                downloads::fetch_assets(&SOURCES[tab]).map_err(|e| e.to_string()),
+            )
+        });
+    }
+
+    /// Downloads for the current source: builds for this PC's CPU first, then other CPUs.
+    pub fn proton_assets(&self) -> Vec<Asset> {
+        if self.proton.tab >= SOURCES.len() {
+            return Vec::new();
+        }
+        let mut v = match &self.proton.lists[self.proton.tab] {
+            Some(Ok(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        v.sort_by_key(|a| !a.arch().runs_here());
+        v
+    }
+
+    pub fn job_for(&self, asset: &str) -> Option<downloads::Job> {
+        self.jobs
+            .iter()
+            .filter_map(|j| j.lock().ok().map(|g| g.clone()))
+            .find(|j| j.asset == asset)
+    }
+
+    fn proton_download(&mut self) {
+        let Some(asset) = self.proton_assets().get(self.proton.sel).cloned() else {
+            return;
+        };
+        if self.installed.contains_key(&asset.name) {
+            self.toast(format!("{} is already installed", asset.tag), false);
+            return;
+        }
+        if !asset.arch().runs_here() {
+            self.modal = Some(Modal::Confirm {
+                kind: ConfirmKind::DownloadForeign(Box::new(asset)),
+                sel: 1,
+            });
+            return;
+        }
+        self.start_download(asset);
+    }
+
+    fn start_download(&mut self, asset: Asset) {
+        if self.installed.contains_key(&asset.name) {
+            self.toast(format!("{} is already installed", asset.tag), false);
+            return;
+        }
+        if self
+            .job_for(&asset.name)
+            .map(|j| j.active())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        self.jobs
+            .retain(|j| j.lock().map(|g| g.asset != asset.name).unwrap_or(true));
+        let kind = SOURCES[self.proton.tab].kind;
+        self.toast(format!("Downloading {}…", asset.tag), false);
+        let job = downloads::start(asset, kind, self.paths.clone(), self.tx.clone());
+        self.jobs.push(job);
+    }
+
+    fn set_proton_tab(&mut self, tab: usize) {
+        self.proton.tab = tab;
+        self.proton.sel = 0;
+        if tab == INSTALLED_TAB {
+            self.rescan_runners();
+            self.measure_runners();
+        } else {
+            self.fetch_releases(tab, false);
+        }
+    }
+
+    fn proton_action(&mut self, a: Action) {
+        let installed = self.proton.tab == INSTALLED_TAB;
+        let n = if installed {
+            self.runners.len()
+        } else {
+            self.proton_assets().len()
+        };
+        let tabs = self.proton_tabs();
+        let ti = tabs.iter().position(|t| *t == self.proton.tab).unwrap_or(0);
+        match a {
+            Action::Left | Action::PrevTab | Action::BackTab => {
+                let t = tabs[(ti + tabs.len() - 1) % tabs.len()];
+                self.set_proton_tab(t);
+            }
+            Action::Right | Action::NextTab | Action::Tab => {
+                let t = tabs[(ti + 1) % tabs.len()];
+                self.set_proton_tab(t);
+            }
+            Action::Select | Action::Delete | Action::Edit if installed => {
+                self.confirm_delete_runner()
+            }
+            Action::Refresh if installed => {
+                self.rescan_runners();
+                self.measure_runners();
+            }
+            Action::Up => self.proton.sel = self.proton.sel.saturating_sub(1),
+            Action::Down => self.proton.sel = (self.proton.sel + 1).min(n.saturating_sub(1)),
+            Action::PageUp => self.proton.sel = self.proton.sel.saturating_sub(10),
+            Action::PageDown => self.proton.sel = (self.proton.sel + 10).min(n.saturating_sub(1)),
+            Action::Home => self.proton.sel = 0,
+            Action::End => self.proton.sel = n.saturating_sub(1),
+            Action::Select => self.proton_download(),
+            Action::Delete | Action::Edit => {
+                if let Some(asset) = self.proton_assets().get(self.proton.sel) {
+                    if self.installed.contains_key(&asset.name) {
+                        self.modal = Some(Modal::Confirm {
+                            kind: ConfirmKind::RemoveRunner(asset.name.clone()),
+                            sel: 1,
+                        });
+                    }
+                }
+            }
+            Action::Refresh => self.fetch_releases(self.proton.tab, true),
+            Action::Back | Action::Quit | Action::Proton => self.screen = Screen::Library,
+            Action::Options => self.modal = Some(Modal::Options),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ SteamGridDB covers
+
+    pub fn open_covers(&mut self, id: &str) {
+        if !self.settings.steamgriddb {
+            return;
+        }
+        let Some(g) = self.library.get(id) else {
+            return;
+        };
+        if self.settings.steamgriddb_key.trim().is_empty() {
+            self.modal = Some(Modal::TextEdit {
+                title: "SteamGridDB API key (needed for custom covers)".into(),
+                value: String::new(),
+                target: TextTarget::SgdbKey,
+                secret: true,
+            });
+            return;
+        }
+        self.covers = Some(CoverPicker {
+            game_id: id.to_string(),
+            term: g.name.clone(),
+            stage: CoverStage::Games,
+            kind: ImageKind::Cover,
+            games: vec![],
+            chosen: None,
+            images: vec![],
+            sel: 0,
+            game_sel: 0,
+            loading: false,
+            applying: false,
+            error: None,
+            thumbs: HashMap::new(),
+            pending: HashSet::new(),
+        });
+        self.screen = Screen::Covers;
+        self.cover_search();
+    }
+
+    fn cover_search(&mut self) {
+        let key = self.settings.steamgriddb_key.clone();
+        let Some(c) = self.covers.as_mut() else {
+            return;
+        };
+        c.stage = CoverStage::Games;
+        c.loading = true;
+        c.error = None;
+        c.games.clear();
+        c.game_sel = 0;
+        let term = c.term.clone();
+        self.spawn(move || {
+            let r = sgdb::search(&key, &term).map_err(|e| e.to_string());
+            AppEvent::SgdbSearch(term, r)
+        });
+    }
+
+    fn cover_load_images(&mut self) {
+        let key = self.settings.steamgriddb_key.clone();
+        let Some(c) = self.covers.as_mut() else {
+            return;
+        };
+        let Some(g) = c.chosen.clone() else { return };
+        c.stage = CoverStage::Images;
+        c.loading = true;
+        c.error = None;
+        c.images.clear();
+        c.sel = 0;
+        let kind = c.kind;
+        let gid = c.game_id.clone();
+        self.spawn(move || {
+            AppEvent::SgdbImages(
+                gid,
+                kind,
+                sgdb::images(&key, g.id, kind).map_err(|e| e.to_string()),
+            )
+        });
+    }
+
+    fn set_cover_kind(&mut self, kind: ImageKind) {
+        let reload = match self.covers.as_mut() {
+            Some(c) if c.kind != kind => {
+                c.kind = kind;
+                c.chosen.is_some()
+            }
+            _ => false,
+        };
+        if reload {
+            self.cover_load_images();
+        }
+    }
+
+    fn covers_action(&mut self, a: Action) {
+        let Some(c) = self.covers.as_mut() else {
+            self.screen = Screen::Details;
+            return;
+        };
+        if c.applying {
+            return;
+        }
+        match (c.stage, a) {
+            (_, Action::Back) => self.go_back(),
+            (_, Action::Search) => {
+                self.modal = Some(Modal::TextEdit {
+                    title: "Search SteamGridDB".into(),
+                    value: c.term.clone(),
+                    target: TextTarget::SgdbSearch,
+                    secret: false,
+                });
+            }
+            (_, Action::NextTab)
+            | (_, Action::PrevTab)
+            | (_, Action::Tab)
+            | (_, Action::BackTab) => {
+                let k = if c.kind == ImageKind::Cover {
+                    ImageKind::Icon
+                } else {
+                    ImageKind::Cover
+                };
+                self.set_cover_kind(k);
+            }
+            (CoverStage::Games, Action::Up) => c.game_sel = c.game_sel.saturating_sub(1),
+            (CoverStage::Games, Action::Down) => {
+                c.game_sel = (c.game_sel + 1).min(c.games.len().saturating_sub(1))
+            }
+            (CoverStage::Games, Action::Select) => {
+                if let Some(g) = c.games.get(c.game_sel).cloned() {
+                    c.chosen = Some(g);
+                    self.cover_load_images();
+                }
+            }
+            (CoverStage::Images, Action::Up) | (CoverStage::Images, Action::Left) => {
+                c.sel = c.sel.saturating_sub(1)
+            }
+            (CoverStage::Images, Action::Down) | (CoverStage::Images, Action::Right) => {
+                c.sel = (c.sel + 1).min(c.images.len().saturating_sub(1))
+            }
+            (CoverStage::Images, Action::PageUp) => c.sel = c.sel.saturating_sub(10),
+            (CoverStage::Images, Action::PageDown) => {
+                c.sel = (c.sel + 10).min(c.images.len().saturating_sub(1))
+            }
+            (CoverStage::Images, Action::Select) => {
+                if let Some(img) = c.images.get(c.sel).cloned() {
+                    c.applying = true;
+                    let kind = c.kind;
+                    let gid = c.game_id.clone();
+                    let dir = match kind {
+                        ImageKind::Cover => self.paths.covers(),
+                        ImageKind::Icon => self.paths.icons(),
+                    };
+                    let dest = dir.join(format!("{}-{}.{}", gid, img.id, sgdb::ext_of(&img.url)));
+                    self.spawn(move || {
+                        let result = downloads::download_to(&img.url, &dest, &[], |_, _| {})
+                            .map(|_| dest)
+                            .map_err(|e| e.to_string());
+                        AppEvent::SgdbApplied {
+                            game_id: gid,
+                            kind,
+                            result,
+                        }
+                    });
+                }
+            }
+            (_, Action::Options) => self.modal = Some(Modal::Options),
+            _ => {}
+        }
+    }
+
+    /// Kick off a thumbnail download for the highlighted SteamGridDB image.
+    fn request_thumb(&mut self) {
+        let Some(c) = self.covers.as_mut() else {
+            return;
+        };
+        if c.stage != CoverStage::Images {
+            return;
+        }
+        let Some(img) = c.images.get(c.sel) else {
+            return;
+        };
+        let url = if img.thumb.is_empty() {
+            img.url.clone()
+        } else {
+            img.thumb.clone()
+        };
+        if c.thumbs.contains_key(&url) || c.pending.contains(&url) {
+            return;
+        }
+        c.pending.insert(url.clone());
+        let dest = self
+            .paths
+            .thumbs()
+            .join(format!("{}.{}", img.id, sgdb::ext_of(&url)));
+        if dest.is_file() {
+            c.thumbs.insert(url, dest);
+            return;
+        }
+        self.spawn(move || {
+            let r = downloads::download_to(&url, &dest, &[], |_, _| {})
+                .map(|_| dest)
+                .map_err(|e| e.to_string());
+            AppEvent::SgdbThumb(url, r)
+        });
+    }
+
+    pub fn current_thumb(&self) -> Option<PathBuf> {
+        let c = self.covers.as_ref()?;
+        let img = c.images.get(c.sel)?;
+        let url = if img.thumb.is_empty() {
+            &img.url
+        } else {
+            &img.thumb
+        };
+        c.thumbs.get(url).cloned()
+    }
+
+    // ------------------------------------------------------------ background events
+
+    pub fn on_event(&mut self, ev: AppEvent) {
+        match ev {
+            AppEvent::MapperStatus { game_id, result } => match result {
+                Ok(msg) => self.toast(format!("Controller: {}", msg), false),
+                Err(e) => {
+                    if self.mapper_game.as_deref() == Some(game_id.as_str()) {
+                        self.mapper_game = None;
+                        self.controller_suspended = false;
+                    }
+                    self.toast(format!("Remapping off for this session: {}", e), true);
+                }
+            },
+            AppEvent::RunnerSizes(v) => self.runner_sizes.extend(v),
+            AppEvent::RunnerRemoved { name, result } => {
+                self.removing_runner = None;
+                self.rescan_runners();
+                if let Some(d) = &self.settings.default_runner {
+                    if !self.runners.iter().any(|r| &r.path == d) {
+                        self.settings.default_runner = None;
+                        self.save_settings();
+                    }
+                }
+                self.proton.sel = self.proton.sel.min(self.runners.len().saturating_sub(1));
+                match result {
+                    Ok(()) => self.toast(format!("Removed {}", name), false),
+                    Err(e) => self.error("Couldn't remove the runner", format!("{}: {}\n\nCheck the folder's ownership/permissions, or remove it by hand.", name, e)),
+                }
+            }
+            AppEvent::Started { id, pgid } => {
+                self.pgids.insert(id, pgid);
+            }
+            AppEvent::Busy { id, label } => match label {
+                Some(l) => {
+                    self.busy.insert(id, (l, Instant::now()));
+                }
+                None => {
+                    self.busy.remove(&id);
+                }
+            },
+            AppEvent::LaunchFailed {
+                game_id,
+                error,
+                installer,
+            } => {
+                self.running.remove(&game_id);
+                self.run_info.remove(&game_id);
+                self.pgids.remove(&game_id);
+                self.busy.remove(&game_id);
+                if installer {
+                    self.installing = None;
+                    self.installing_id = None;
+                }
+                if self.mapper_game.as_deref() == Some(game_id.as_str()) {
+                    self.mapper_game = None;
+                    self.controller_suspended = false;
+                }
+                if self.stopping.remove(&game_id) {
+                    return self.toast("Stopped", false);
+                }
+                self.error(
+                    if installer {
+                        "The installer couldn't be started"
+                    } else {
+                        "The game couldn't be started"
+                    },
+                    error,
+                );
+            }
+            AppEvent::ReleasesFetched(tab, res) => {
+                self.proton.fetching[tab] = false;
+                self.proton.lists[tab] = Some(res);
+            }
+            AppEvent::RunnerInstalled(tag, res) => {
+                self.rescan_runners();
+                match res {
+                    Ok(_) => self.toast(format!("{} installed and ready to use", tag), false),
+                    Err(e) => self.toast(format!("{} failed: {}", tag, e), true),
+                }
+            }
+            AppEvent::GameExited { id, secs, code } => {
+                self.running.remove(&id);
+                self.pgids.remove(&id);
+                let stopped = self.stopping.remove(&id);
+                if self.mapper_game.as_deref() == Some(id.as_str()) {
+                    self.mapper_game = None;
+                    self.controller_suspended = false;
+                }
+                let name = match self.library.get_mut(&id) {
+                    Some(g) => {
+                        g.playtime_secs += secs;
+                        g.name.clone()
+                    }
+                    None => return,
+                };
+                self.save_library();
+                let info = self.run_info.remove(&id);
+                if stopped {
+                    return self.toast(format!("{} stopped", name), false);
+                }
+                match (code, info) {
+                    (Some(0), _) => self.toast(format!("{} closed after {}", name, library::format_duration(secs.max(1))), false),
+                    // A quick non-zero exit means it never really started: explain why.
+                    (c, Some(info)) if secs < 30 => {
+                        let title = match c {
+                            Some(c) => format!("{} stopped right away (exit code {})", name, c),
+                            None => format!("{} was killed right after starting", name),
+                        };
+                        self.show_failure(title, c, &info)
+                    }
+                    (Some(c), _) => self.toast(format!("{} exited with code {} after {} (open the game and choose View last log)", name, c, library::format_duration(secs)), false),
+                    (None, _) => self.toast(format!("{} closed after {}", name, library::format_duration(secs.max(1))), false),
+                }
+            }
+            AppEvent::InstallerExited { draft, code, secs } => {
+                self.installing = None;
+                self.installing_id = None;
+                self.pgids.remove(&draft.id);
+                if self.stopping.remove(&draft.id) {
+                    self.run_info.remove(&draft.id);
+                    return self.toast(
+                        format!("Installer for {} stopped (its prefix was kept)", draft.name),
+                        false,
+                    );
+                }
+                let root = runners::drive_c(draft.runner_kind, &draft.prefix);
+                let candidates = runners::scan_executables(&root);
+                let info = self.run_info.remove(&draft.id);
+                if code != Some(0) && candidates.is_empty() && secs < 30 {
+                    if let Some(info) = info {
+                        let title = match code {
+                            Some(c) => format!(
+                                "The installer for {} stopped right away (exit code {})",
+                                draft.name, c
+                            ),
+                            None => format!(
+                                "The installer for {} was killed right after starting",
+                                draft.name
+                            ),
+                        };
+                        return self.show_failure(title, code, &info);
+                    }
+                }
+                if let Some(c) = code.filter(|c| *c != 0) {
+                    self.toast(format!("Installer exited with code {} — pick the installed program if it finished", c), true);
+                }
+                self.modal = Some(if candidates.is_empty() {
+                    let start = if root.is_dir() {
+                        root
+                    } else {
+                        draft.prefix.clone()
+                    };
+                    Modal::FilePicker(FilePicker::new(
+                        start,
+                        PickTarget::InstalledExe(draft),
+                        EXE_EXTS,
+                        false,
+                    ))
+                } else {
+                    Modal::ExePick {
+                        draft,
+                        candidates,
+                        sel: 0,
+                    }
+                });
+            }
+            AppEvent::SgdbSearch(term, res) => {
+                let mut auto = false;
+                if let Some(c) = self.covers.as_mut().filter(|c| c.term == term) {
+                    c.loading = false;
+                    match res {
+                        Ok(games) if games.is_empty() => {
+                            c.error = Some(format!(
+                                "No SteamGridDB results for \"{}\". Press / to search again.",
+                                term
+                            ))
+                        }
+                        Ok(games) => {
+                            auto = games.len() == 1;
+                            c.games = games;
+                            if auto {
+                                c.chosen = c.games.first().cloned();
+                            }
+                        }
+                        Err(e) => c.error = Some(e),
+                    }
+                }
+                if auto {
+                    self.cover_load_images();
+                }
+            }
+            AppEvent::SgdbImages(gid, kind, res) => {
+                if let Some(c) = self
+                    .covers
+                    .as_mut()
+                    .filter(|c| c.game_id == gid && c.kind == kind)
+                {
+                    c.loading = false;
+                    match res {
+                        Ok(v) if v.is_empty() => {
+                            c.error = Some(format!(
+                                "No {} found for this game.",
+                                kind.label().to_lowercase()
+                            ))
+                        }
+                        Ok(v) => c.images = v,
+                        Err(e) => c.error = Some(e),
+                    }
+                }
+            }
+            AppEvent::SgdbThumb(url, res) => {
+                if let Some(c) = self.covers.as_mut() {
+                    c.pending.remove(&url);
+                    if let Ok(p) = res {
+                        c.thumbs.insert(url, p);
+                    }
+                }
+            }
+            AppEvent::SgdbApplied {
+                game_id,
+                kind,
+                result,
+            } => {
+                if let Some(c) = self.covers.as_mut() {
+                    c.applying = false;
+                }
+                match result {
+                    Ok(path) => {
+                        self.images.invalidate(&path);
+                        let mut old = None;
+                        if let Some(g) = self.library.get_mut(&game_id) {
+                            let slot = match kind {
+                                ImageKind::Cover => &mut g.cover,
+                                ImageKind::Icon => &mut g.icon,
+                            };
+                            old = slot.replace(path.clone());
+                        }
+                        if let Some(o) = old.filter(|o| *o != path) {
+                            if o.starts_with(self.paths.covers())
+                                || o.starts_with(self.paths.icons())
+                            {
+                                let _ = fs::remove_file(o);
+                            }
+                        }
+                        self.save_library();
+                        if self.screen == Screen::Covers {
+                            self.covers = None;
+                            self.screen = Screen::Details;
+                        }
+                        self.toast(
+                            match kind {
+                                ImageKind::Cover => "Cover updated",
+                                ImageKind::Icon => "Icon updated",
+                            },
+                            false,
+                        );
+                    }
+                    Err(e) => self.toast(format!("Download failed: {}", e), true),
+                }
+            }
+        }
+    }
+
+    /// Housekeeping run once per frame.
+    pub fn tick(&mut self) {
+        if let Some((_, t, err)) = &self.toast {
+            let ttl = if *err { 8 } else { 4 };
+            if t.elapsed() > Duration::from_secs(ttl) {
+                self.toast = None;
+            }
+        }
+        self.jobs.retain(|j| {
+            j.lock()
+                .map(|g| {
+                    g.ended
+                        .map(|e| e.elapsed() < Duration::from_secs(8))
+                        .unwrap_or(true)
+                })
+                .unwrap_or(false)
+        });
+        if self.screen == Screen::Covers {
+            self.request_thumb();
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(self.ig_last).as_secs_f32().min(0.1);
+        self.ig_last = now;
+        if self.screen == Screen::Controls && self.ctl_tab == 1 {
+            if self.ig_preview.profile != self.ig_profile {
+                self.ig_preview = Mapper::new(self.ig_profile.clone());
+            }
+            let f = self.ig_preview.update(&self.pad_state, dt);
+            if dt > 0.0 {
+                let k = 0.15;
+                self.ig_mouse_rate.0 = self.ig_mouse_rate.0 * (1.0 - k) + f.rel.0 as f32 / dt * k;
+                self.ig_mouse_rate.1 = self.ig_mouse_rate.1 * (1.0 - k) + f.rel.1 as f32 / dt * k;
+            }
+            if f.wheel != 0 {
+                self.ig_wheel_at = Some((f.wheel, now));
+            }
+            self.ig_frame = f;
+        }
+        if self
+            .capture
+            .map(|c| c.started.elapsed() > Duration::from_secs(CAPTURE_SECS))
+            .unwrap_or(false)
+        {
+            self.capture = None;
+            self.toast("No input detected — binding unchanged", false);
+        }
+        if self.screen == Screen::Details && self.detail_game().is_none() {
+            self.screen = Screen::Library;
+        }
+        let len = self.visible().len();
+        if self.sel >= len {
+            self.sel = len.saturating_sub(1);
+        }
+    }
+
+    pub fn display_style(&self) -> DisplayStyle {
+        self.settings.display_style
+    }
+
+    pub fn image_mode(&self) -> ImageMode {
+        self.settings.image_mode
+    }
+}
+
+impl App {
+    // ------------------------------------------------------------ raw input → commands
+
+    /// Keyboard input. Typing contexts get text; otherwise keys go through the mapping.
+    pub fn on_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        if ctrl && k.code == KeyCode::Char('k') {
+            let target = self
+                .installing_id
+                .clone()
+                .or_else(|| self.busy.keys().next().cloned());
+            match target {
+                Some(id) => self.stop_run(&id),
+                None => self.toast("No installer is running", false),
+            }
+            return;
+        }
+        let name = controls::key_name(&k);
+        if let Some(n) = &name {
+            self.last_key = Some((n.clone(), Instant::now()));
+        }
+        if let Some(cap) = self.capture {
+            if k.code == KeyCode::Esc {
+                self.capture = None;
+                self.toast("Binding cancelled", false);
+            } else if cap.col < KEY_SLOTS {
+                if let Some(n) = name {
+                    self.capture = None;
+                    let b = Bind::ALL[cap.row];
+                    let moved = self.controls.set_key(b, cap.col, Some(n.clone()));
+                    self.after_bind(b, &controls::key_label(&n), moved);
+                }
+            }
+            return;
+        }
+        let fixed = || -> Option<Action> {
+            Some(match k.code {
+                KeyCode::Up => Action::Up,
+                KeyCode::Down => Action::Down,
+                KeyCode::Left => Action::Left,
+                KeyCode::Right => Action::Right,
+                KeyCode::Enter => Action::Select,
+                KeyCode::Esc => Action::Back,
+                KeyCode::Backspace => Action::Backspace,
+                KeyCode::Delete => Action::Delete,
+                KeyCode::Tab => Action::Tab,
+                KeyCode::BackTab => Action::BackTab,
+                KeyCode::PageUp => Action::PageUp,
+                KeyCode::PageDown => Action::PageDown,
+                KeyCode::Home => Action::Home,
+                KeyCode::End => Action::End,
+                _ => return None,
+            })
+        };
+        if self.wants_text() {
+            let a = match k.code {
+                KeyCode::Char('u') if ctrl => Some(Action::ClearLine),
+                KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => {
+                    Some(Action::Char(c))
+                }
+                KeyCode::F(_) => name
+                    .as_deref()
+                    .and_then(|n| self.controls.lookup_key(n))
+                    .map(|b| b.action()),
+                _ => fixed(),
+            };
+            if let Some(a) = a {
+                self.dispatch(a);
+            }
+            return;
+        }
+        // The controls screen always answers to the basic keys, so a bad mapping can be undone.
+        if self.screen == Screen::Controls && self.modal.is_none() {
+            if let Some(a) = fixed() {
+                return self.dispatch(a);
+            }
+        }
+        if let Some(b) = name.as_deref().and_then(|n| self.controls.lookup_key(n)) {
+            return self.dispatch(b.action());
+        }
+        if let Some(a) = fixed() {
+            self.dispatch(a);
+        } else if let KeyCode::Char(c) = k.code {
+            self.dispatch(Action::Char(c));
+        }
+    }
+
+    /// Controller input from SDL.
+    pub fn on_pad(&mut self, sig: PadSignal) {
+        if !sig.repeat {
+            self.last_pad = Some((sig.input, Instant::now()));
+        }
+        if let Some(cap) = self.capture {
+            if cap.col >= KEY_SLOTS && !sig.repeat {
+                self.capture = None;
+                let b = Bind::ALL[cap.row];
+                let moved = self
+                    .controls
+                    .set_pad(b, cap.col - KEY_SLOTS, Some(sig.input));
+                self.after_bind(b, sig.input.label(), moved);
+            }
+            return;
+        }
+        let Some(b) = self.controls.lookup_pad(sig.input) else {
+            return;
+        };
+        if sig.repeat && !b.repeats() {
+            return;
+        }
+        self.dispatch(b.action());
+    }
+
+    fn right_click(&mut self, x: u16, y: u16) {
+        self.capture = None;
+        let hit = self
+            .hits
+            .iter()
+            .rev()
+            .find(|(r, _)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            .map(|(_, h)| *h);
+        match hit {
+            Some(Hit::CtlCell(r, c)) if self.modal.is_none() => {
+                self.ctl_focus = CtlFocus::Table(r, c);
+                self.clear_cell(r, c);
+            }
+            Some(Hit::CtlTune(i)) if self.modal.is_none() => {
+                self.ctl_focus = CtlFocus::Tune(i);
+                self.adjust_tuning(i, false);
+            }
+            Some(Hit::IgCell(r, c)) if self.modal.is_none() => {
+                self.ig_focus = IgFocus::Row(r, c);
+                self.ingame_action(Action::Delete);
+            }
+            _ => self.dispatch(Action::Back),
+        }
+    }
+
+    // ------------------------------------------------------------ controls screen
+
+    pub fn open_controls(&mut self) {
+        if self.screen != Screen::Controls {
+            self.ctl_return = self.screen;
+            self.ctl_tab = 0;
+        }
+        self.screen = Screen::Controls;
+        self.capture = None;
+        self.ctl_focus = CtlFocus::Table(0, 0);
+    }
+
+    fn save_controls(&mut self) {
+        if let Err(e) = self.controls.save(&self.paths) {
+            self.toast(format!("Could not save controls: {}", e), true);
+        }
+    }
+
+    fn after_bind(&mut self, b: Bind, what: &str, moved: Option<Bind>) {
+        self.save_controls();
+        match moved {
+            Some(o) => self.toast(
+                format!("{} → {} (removed from {})", what, b.label(), o.label()),
+                false,
+            ),
+            None => self.toast(format!("{} → {}", what, b.label()), false),
+        }
+    }
+
+    fn start_capture(&mut self, row: usize, col: usize) {
+        if col >= KEY_SLOTS && self.pad_status.count == 0 {
+            self.toast(
+                "No controller connected — plug one in (or turn on Controller in Options)",
+                true,
+            );
+            return;
+        }
+        self.capture = Some(Capture {
+            row,
+            col,
+            started: Instant::now(),
+        });
+    }
+
+    fn clear_cell(&mut self, row: usize, col: usize) {
+        let b = Bind::ALL[row];
+        if col < KEY_SLOTS {
+            self.controls.set_key(b, col, None);
+        } else {
+            self.controls.set_pad(b, col - KEY_SLOTS, None);
+        }
+        self.save_controls();
+    }
+
+    fn load_preset(&mut self, name: &str) {
+        match controls::load_preset(&self.paths, name) {
+            Ok(c) => {
+                let restart = c.tuning.steam_hidapi != self.controls.tuning.steam_hidapi;
+                self.controls = c;
+                self.controller_restart |= restart;
+                self.save_controls();
+                self.toast(format!("Loaded preset \"{}\"", name), false);
+            }
+            Err(e) => self.toast(format!("Could not load preset: {}", e), true),
+        }
+    }
+
+    pub fn tuning_rows(&self) -> Vec<(&'static str, String)> {
+        let t = &self.controls.tuning;
+        let on = |b: bool| {
+            if b {
+                "On".to_string()
+            } else {
+                "Off".to_string()
+            }
+        };
+        vec![
+            ("Stick deadzone", format!("{}%", t.stick_deadzone)),
+            ("Trigger threshold", format!("{}%", t.trigger_threshold)),
+            ("Repeat delay", format!("{} ms", t.repeat_delay_ms)),
+            ("Repeat rate", format!("{} ms", t.repeat_rate_ms)),
+            (
+                "Touchpad click",
+                if t.touch_split {
+                    "Split L / R".into()
+                } else {
+                    "Whole pad".into()
+                },
+            ),
+            (
+                "Touch swipes",
+                if t.touch_scroll {
+                    "Scroll (drag)".into()
+                } else {
+                    "Flick (release)".into()
+                },
+            ),
+            ("Swipe distance", format!("{}%", t.swipe_distance)),
+            ("Touch taps", on(t.touch_taps)),
+            (
+                "Steam Ctrl / Deck",
+                if t.steam_hidapi {
+                    "SDL direct".into()
+                } else {
+                    "Steam Input".into()
+                },
+            ),
+        ]
+    }
+
+    pub fn adjust_tuning(&mut self, i: usize, up: bool) {
+        let t = &mut self.controls.tuning;
+        let step = |v: i32, d: i32, lo: i32, hi: i32| (v + if up { d } else { -d }).clamp(lo, hi);
+        match i {
+            0 => t.stick_deadzone = step(t.stick_deadzone as i32, 5, 10, 90) as u8,
+            1 => t.trigger_threshold = step(t.trigger_threshold as i32, 5, 10, 90) as u8,
+            2 => t.repeat_delay_ms = step(t.repeat_delay_ms as i32, 20, 100, 1000) as u16,
+            3 => t.repeat_rate_ms = step(t.repeat_rate_ms as i32, 10, 30, 400) as u16,
+            4 => t.touch_split = !t.touch_split,
+            5 => t.touch_scroll = !t.touch_scroll,
+            6 => t.swipe_distance = step(t.swipe_distance as i32, 5, 5, 80) as u8,
+            7 => t.touch_taps = !t.touch_taps,
+            8 => {
+                t.steam_hidapi = !t.steam_hidapi;
+                self.controller_restart = true;
+            }
+            _ => return,
+        }
+        self.controls.modified = true;
+        self.save_controls();
+    }
+
+    // ------------------------------------------------------------ in-game controls tab
+
+    pub fn set_ctl_tab(&mut self, tab: usize) {
+        self.capture = None;
+        if tab == 1 && self.ctl_tab != 1 {
+            let target = self.ig_target.clone();
+            self.ctl_tab = 1;
+            self.load_ig(target);
+        }
+        self.ctl_tab = tab.min(1);
+    }
+
+    fn load_ig(&mut self, target: Option<String>) {
+        self.ig_profile = match &target {
+            Some(id) => mapper::effective(&self.paths, id),
+            None => mapper::load_default(&self.paths),
+        };
+        self.ig_target = target.filter(|id| self.library.get(id).is_some());
+        self.ig_preview = Mapper::new(self.ig_profile.clone());
+    }
+
+    /// Open Options › Controls on the In-game tab, editing `target` (None = global default).
+    pub fn open_ingame(&mut self, target: Option<String>) {
+        self.open_controls();
+        self.ctl_tab = 1;
+        self.load_ig(target);
+        self.ig_focus = IgFocus::Row(0, 0);
+    }
+
+    pub fn ig_target_name(&self) -> String {
+        match &self.ig_target {
+            None => "Global default".into(),
+            Some(id) => self
+                .library
+                .get(id)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| "?".into()),
+        }
+    }
+
+    /// True when the game being edited has its own profile (not the global default).
+    pub fn ig_is_custom(&self) -> bool {
+        self.ig_target
+            .as_deref()
+            .map(|id| mapper::has_custom(&self.paths, id))
+            .unwrap_or(true)
+    }
+
+    fn ig_save(&mut self) {
+        if let Err(e) = mapper::save(&self.paths, self.ig_target.as_deref(), &self.ig_profile) {
+            self.toast(format!("Could not save profile: {}", e), true);
+        }
+    }
+
+    pub fn ig_bar_labels(&self) -> Vec<String> {
+        let p = &self.ig_profile;
+        vec![
+            format!("Profile: {} ▾", self.ig_target_name()),
+            "Template ▾".into(),
+            if self.ig_target.is_some() {
+                "Use global default".into()
+            } else {
+                "Reset".into()
+            },
+            format!(
+                "Remapping (all games): {}",
+                if self.settings.ingame_remap {
+                    "On"
+                } else {
+                    "Off"
+                }
+            ),
+            format!(
+                "This profile: {}",
+                if p.enabled { "Enabled" } else { "Disabled" }
+            ),
+            format!(
+                "Virtual pad: {}",
+                if p.virtual_pad {
+                    "Xbox 360"
+                } else {
+                    "Off (kb/mouse only)"
+                }
+            ),
+        ]
+    }
+
+    pub fn ig_rows(&self) -> Vec<IgRow> {
+        let p = &self.ig_profile;
+        let mut v = Vec::new();
+        match self.ig_section {
+            0 => {
+                v.push(IgRow::ShiftButton);
+                v.extend(mapper::PHYS_BUTTONS.iter().map(|b| IgRow::Button(*b)));
+            }
+            1 => {
+                for s in 0..2 {
+                    v.extend([IgRow::StickMode(s)]);
+                    if p.sticks[s].mode != mapper::StickMode::Off {
+                        v.extend([
+                            IgRow::StickDz(s),
+                            IgRow::StickSens(s),
+                            IgRow::StickCurve(s),
+                            IgRow::StickInvert(s),
+                        ]);
+                    }
+                    if p.sticks[s].mode == mapper::StickMode::Buttons {
+                        v.extend((0..4).map(|d| IgRow::StickDir(s, d)));
+                    }
+                }
+                for s in 0..2 {
+                    v.push(IgRow::TrigMode(s));
+                    if p.triggers[s].mode == mapper::TriggerMode::Buttons {
+                        v.extend([IgRow::TrigThr(s), IgRow::TrigSoft(s), IgRow::TrigFull(s)]);
+                    }
+                }
+            }
+            2 => {
+                for t in 0..2 {
+                    v.push(IgRow::TouchMode(t));
+                    if p.touch[t].mode != mapper::TouchMode::Off {
+                        v.push(IgRow::TouchSens(t));
+                    }
+                    if p.touch[t].mode == mapper::TouchMode::Buttons {
+                        v.extend((0..4).map(|d| IgRow::TouchDir(t, d)));
+                    }
+                }
+            }
+            _ => {
+                v.push(IgRow::GyroAct);
+                if p.gyro.act != mapper::GyroAct::Off {
+                    if p.gyro.act.needs_button() {
+                        v.push(IgRow::GyroButton);
+                    }
+                    v.extend([
+                        IgRow::GyroOut,
+                        IgRow::GyroSensX,
+                        IgRow::GyroSensY,
+                        IgRow::GyroAxis,
+                        IgRow::GyroInvX,
+                        IgRow::GyroInvY,
+                        IgRow::GyroDz,
+                    ]);
+                }
+            }
+        }
+        v
+    }
+
+    /// (label, value) of a row; value is a binding label for binding rows.
+    pub fn ig_row_text(&self, r: IgRow) -> (String, String) {
+        let p = &self.ig_profile;
+        let side = |s: usize| if s == 0 { "Left" } else { "Right" };
+        let pad = |t: usize| {
+            if t == 0 {
+                "Left / only pad"
+            } else {
+                "Right pad"
+            }
+        };
+        let yn = |b: bool| {
+            if b {
+                "Yes".to_string()
+            } else {
+                "No".to_string()
+            }
+        };
+        match r {
+            IgRow::ShiftButton => (
+                "Shift-layer button".into(),
+                mapper::activator_label(p.shift_button),
+            ),
+            IgRow::Button(b) => (b.label().into(), binding_of(p, BindRef::Button(b)).label()),
+            IgRow::StickMode(s) => (
+                format!("{} stick", side(s)),
+                p.sticks[s].mode.label().into(),
+            ),
+            IgRow::StickDz(s) => ("  Deadzone".into(), format!("{}%", p.sticks[s].deadzone)),
+            IgRow::StickSens(s) => (
+                "  Sensitivity".into(),
+                format!("{}%", p.sticks[s].sensitivity),
+            ),
+            IgRow::StickCurve(s) => ("  Response curve".into(), p.sticks[s].curve.label().into()),
+            IgRow::StickInvert(s) => ("  Invert Y".into(), yn(p.sticks[s].invert_y)),
+            IgRow::StickDir(s, d) => (format!("  {}", DIRS[d]), p.sticks[s].dirs[d].label()),
+            IgRow::TrigMode(s) => (
+                format!("{} trigger", side(s)),
+                p.triggers[s].mode.label().into(),
+            ),
+            IgRow::TrigThr(s) => (
+                "  Soft-pull point".into(),
+                format!("{}%", p.triggers[s].threshold),
+            ),
+            IgRow::TrigSoft(s) => ("  Soft pull".into(), p.triggers[s].soft.label()),
+            IgRow::TrigFull(s) => ("  Full pull".into(), p.triggers[s].full.label()),
+            IgRow::TouchMode(t) => (pad(t).into(), p.touch[t].mode.label().into()),
+            IgRow::TouchSens(t) => (
+                "  Sensitivity".into(),
+                format!("{}%", p.touch[t].sensitivity),
+            ),
+            IgRow::TouchDir(t, d) => (format!("  {}", DIRS[d]), p.touch[t].dirs[d].label()),
+            IgRow::GyroAct => ("Gyro".into(), p.gyro.act.label().into()),
+            IgRow::GyroButton => (
+                "  Activation button".into(),
+                mapper::activator_label(p.gyro.button),
+            ),
+            IgRow::GyroOut => (
+                "  Output".into(),
+                match p.gyro.out {
+                    mapper::GyroOut::Mouse => "Mouse".into(),
+                    mapper::GyroOut::RightStick => "Right stick".into(),
+                },
+            ),
+            IgRow::GyroSensX => ("  Horizontal speed".into(), format!("{}%", p.gyro.sens_x)),
+            IgRow::GyroSensY => ("  Vertical speed".into(), format!("{}%", p.gyro.sens_y)),
+            IgRow::GyroAxis => (
+                "  Horizontal from".into(),
+                match p.gyro.axis {
+                    mapper::GyroAxis::Yaw => "Yaw (turn)".into(),
+                    mapper::GyroAxis::Roll => "Roll (tilt)".into(),
+                },
+            ),
+            IgRow::GyroInvX => ("  Invert horizontal".into(), yn(p.gyro.invert_x)),
+            IgRow::GyroInvY => ("  Invert vertical".into(), yn(p.gyro.invert_y)),
+            IgRow::GyroDz => ("  Deadzone".into(), format!("{}°/s", p.gyro.deadzone)),
+        }
+    }
+
+    pub fn ig_adjust(&mut self, r: IgRow, fwd: bool) {
+        use mapper::*;
+        let step = |v: i32, d: i32, lo: i32, hi: i32| (v + if fwd { d } else { -d }).clamp(lo, hi);
+        let p = &mut self.ig_profile;
+        match r {
+            IgRow::ShiftButton => p.shift_button = cycle(&activator_choices(), p.shift_button, fwd),
+            IgRow::StickMode(s) => p.sticks[s].mode = cycle(&StickMode::ALL, p.sticks[s].mode, fwd),
+            IgRow::StickDz(s) => {
+                p.sticks[s].deadzone = step(p.sticks[s].deadzone as i32, 5, 0, 60) as u8
+            }
+            IgRow::StickSens(s) => {
+                p.sticks[s].sensitivity = step(p.sticks[s].sensitivity as i32, 10, 10, 500) as u16
+            }
+            IgRow::StickCurve(s) => p.sticks[s].curve = cycle(&Curve::ALL, p.sticks[s].curve, fwd),
+            IgRow::StickInvert(s) => p.sticks[s].invert_y = !p.sticks[s].invert_y,
+            IgRow::TrigMode(s) => {
+                p.triggers[s].mode = cycle(&TriggerMode::ALL, p.triggers[s].mode, fwd)
+            }
+            IgRow::TrigThr(s) => {
+                p.triggers[s].threshold = step(p.triggers[s].threshold as i32, 5, 5, 90) as u8
+            }
+            IgRow::TouchMode(t) => p.touch[t].mode = cycle(&TouchMode::ALL, p.touch[t].mode, fwd),
+            IgRow::TouchSens(t) => {
+                p.touch[t].sensitivity = step(p.touch[t].sensitivity as i32, 10, 10, 500) as u16
+            }
+            IgRow::GyroAct => p.gyro.act = cycle(&GyroAct::ALL, p.gyro.act, fwd),
+            IgRow::GyroButton => p.gyro.button = cycle(&activator_choices(), p.gyro.button, fwd),
+            IgRow::GyroOut => {
+                p.gyro.out = if p.gyro.out == GyroOut::Mouse {
+                    GyroOut::RightStick
+                } else {
+                    GyroOut::Mouse
+                }
+            }
+            IgRow::GyroSensX => p.gyro.sens_x = step(p.gyro.sens_x as i32, 10, 10, 1000) as u16,
+            IgRow::GyroSensY => p.gyro.sens_y = step(p.gyro.sens_y as i32, 10, 10, 1000) as u16,
+            IgRow::GyroAxis => {
+                p.gyro.axis = if p.gyro.axis == GyroAxis::Yaw {
+                    GyroAxis::Roll
+                } else {
+                    GyroAxis::Yaw
+                }
+            }
+            IgRow::GyroInvX => p.gyro.invert_x = !p.gyro.invert_x,
+            IgRow::GyroInvY => p.gyro.invert_y = !p.gyro.invert_y,
+            IgRow::GyroDz => p.gyro.deadzone = step(p.gyro.deadzone as i32, 1, 0, 20) as u8,
+            IgRow::Button(_)
+            | IgRow::StickDir(..)
+            | IgRow::TrigSoft(_)
+            | IgRow::TrigFull(_)
+            | IgRow::TouchDir(..) => return,
+        }
+        self.ig_save();
+    }
+
+    fn open_out_pick(&mut self, target: BindRef) {
+        let current = binding_of(&self.ig_profile, target);
+        let items = out_items("");
+        let sel = current
+            .outs
+            .first()
+            .and_then(|o| items.iter().position(|(x, _)| x.as_ref() == Some(o)))
+            .unwrap_or(0);
+        let checked = if current.outs.len() > 1 {
+            current.outs.clone()
+        } else {
+            Vec::new()
+        };
+        self.modal = Some(Modal::OutPick {
+            target,
+            filter: String::new(),
+            sel,
+            checked,
+        });
+    }
+
+    fn ingame_action(&mut self, a: Action) {
+        let rows = self.ig_rows();
+        let n = rows.len().max(1);
+        let f = self.ig_focus;
+        match a {
+            Action::Back | Action::Quit => return self.go_back(),
+            Action::Options => return self.go_back(),
+            Action::Tab | Action::BackTab => {
+                self.ig_focus = match (f, a == Action::Tab) {
+                    (IgFocus::Bar(_), true) | (IgFocus::Row(..), false) => {
+                        IgFocus::Sections(self.ig_section)
+                    }
+                    (IgFocus::Sections(_), true) => IgFocus::Row(0, 0),
+                    (IgFocus::Sections(_), false) => IgFocus::Bar(0),
+                    (IgFocus::Row(..), true) => IgFocus::Bar(0),
+                    (IgFocus::Bar(_), false) => IgFocus::Row(0, 0),
+                };
+                return;
+            }
+            _ => {}
+        }
+        match f {
+            IgFocus::Bar(i) => match a {
+                Action::Left => self.ig_focus = IgFocus::Bar(i.saturating_sub(1)),
+                Action::Right => self.ig_focus = IgFocus::Bar((i + 1).min(IG_BAR_LEN - 1)),
+                Action::Down => self.ig_focus = IgFocus::Sections(self.ig_section),
+                Action::Select => match i {
+                    0 => {
+                        let mut entries = vec![(None, "Global default".to_string(), true)];
+                        for g in &self.library.games {
+                            entries.push((
+                                Some(g.id.clone()),
+                                g.name.clone(),
+                                mapper::has_custom(&self.paths, &g.id),
+                            ));
+                        }
+                        let sel = entries
+                            .iter()
+                            .position(|e| e.0 == self.ig_target)
+                            .unwrap_or(0);
+                        self.modal = Some(Modal::ProfilePick { entries, sel });
+                    }
+                    1 => self.modal = Some(Modal::TemplatePick { sel: 0 }),
+                    2 => match self.ig_target.clone() {
+                        Some(id) => {
+                            let _ = mapper::delete(&self.paths, &id);
+                            self.load_ig(Some(id));
+                            self.toast("This game now uses the global default profile", false);
+                        }
+                        None => {
+                            self.ig_profile = GameProfile::default();
+                            self.ig_save();
+                            self.toast("Global default reset to the Gamepad template", false);
+                        }
+                    },
+                    3 => {
+                        self.settings.ingame_remap = !self.settings.ingame_remap;
+                        self.save_settings();
+                    }
+                    4 => {
+                        self.ig_profile.enabled = !self.ig_profile.enabled;
+                        self.ig_save();
+                    }
+                    _ => {
+                        self.ig_profile.virtual_pad = !self.ig_profile.virtual_pad;
+                        self.ig_save();
+                    }
+                },
+                _ => {}
+            },
+            IgFocus::Sections(i) => match a {
+                Action::Left => {
+                    self.ig_section = i.saturating_sub(1);
+                    self.ig_focus = IgFocus::Sections(self.ig_section);
+                }
+                Action::Right => {
+                    self.ig_section = (i + 1).min(IG_SECTIONS.len() - 1);
+                    self.ig_focus = IgFocus::Sections(self.ig_section);
+                }
+                Action::Up => self.ig_focus = IgFocus::Bar(0),
+                Action::Down | Action::Select => self.ig_focus = IgFocus::Row(0, 0),
+                _ => {}
+            },
+            IgFocus::Row(r, c) => {
+                let r = r.min(n - 1);
+                let row = rows.get(r).copied();
+                let cols = if self.ig_section == 0 && row != Some(IgRow::ShiftButton) {
+                    3
+                } else {
+                    1
+                };
+                let c = c.min(cols - 1);
+                match a {
+                    Action::Up => {
+                        self.ig_focus = if r == 0 {
+                            IgFocus::Sections(self.ig_section)
+                        } else {
+                            IgFocus::Row(r - 1, c)
+                        }
+                    }
+                    Action::Down => self.ig_focus = IgFocus::Row((r + 1).min(n - 1), c),
+                    Action::PageUp => self.ig_focus = IgFocus::Row(r.saturating_sub(8), c),
+                    Action::PageDown => self.ig_focus = IgFocus::Row((r + 8).min(n - 1), c),
+                    Action::Home => self.ig_focus = IgFocus::Row(0, c),
+                    Action::End => self.ig_focus = IgFocus::Row(n - 1, c),
+                    Action::Left | Action::Right => {
+                        let fwd = a == Action::Right;
+                        match row {
+                            Some(IgRow::Button(_)) => {
+                                self.ig_focus = IgFocus::Row(
+                                    r,
+                                    if fwd {
+                                        (c + 1).min(2)
+                                    } else {
+                                        c.saturating_sub(1)
+                                    },
+                                )
+                            }
+                            Some(rw) if rw.bind().is_none() => self.ig_adjust(rw, fwd),
+                            _ => {}
+                        }
+                    }
+                    Action::Select => match row {
+                        Some(IgRow::Button(b)) => match c {
+                            0 => self.open_out_pick(BindRef::Button(b)),
+                            1 => self.open_out_pick(BindRef::Shift(b)),
+                            _ => {
+                                let bm = binding_mut(&mut self.ig_profile, BindRef::Button(b));
+                                bm.mode = bm.mode.next();
+                                self.ig_save();
+                            }
+                        },
+                        Some(rw) => match rw.bind() {
+                            Some(t) => self.open_out_pick(t),
+                            None => self.ig_adjust(rw, true),
+                        },
+                        None => {}
+                    },
+                    Action::Delete | Action::Edit | Action::Backspace => {
+                        let target = match (row, c) {
+                            (Some(IgRow::Button(b)), 1) => Some(BindRef::Shift(b)),
+                            (Some(rw), _) => rw.bind(),
+                            _ => None,
+                        };
+                        if let Some(t) = target {
+                            *binding_mut(&mut self.ig_profile, t) = Binding::default();
+                            self.ig_save();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn controls_action(&mut self, a: Action) {
+        if self.capture.is_some() {
+            return;
+        }
+        match a {
+            Action::NextTab | Action::PrevTab => return self.set_ctl_tab(1 - self.ctl_tab),
+            _ if self.ctl_tab == 1 => return self.ingame_action(a),
+            _ => {}
+        }
+        let rows = Bind::ALL.len();
+        let f = self.ctl_focus;
+        let next_zone = |f: CtlFocus, fwd: bool| match (f, fwd) {
+            (CtlFocus::Bar(_), true) => CtlFocus::Table(0, 0),
+            (CtlFocus::Table(..), true) => CtlFocus::Tune(0),
+            (CtlFocus::Tune(_), true) => CtlFocus::Bar(0),
+            (CtlFocus::Bar(_), false) => CtlFocus::Tune(0),
+            (CtlFocus::Table(..), false) => CtlFocus::Bar(0),
+            (CtlFocus::Tune(_), false) => CtlFocus::Table(0, 0),
+        };
+        match a {
+            Action::Back | Action::Quit => return self.go_back(),
+            Action::Tab => return self.ctl_focus = next_zone(f, true),
+            Action::BackTab => return self.ctl_focus = next_zone(f, false),
+            Action::Options => {
+                self.go_back();
+                return;
+            }
+            _ => {}
+        }
+        match f {
+            CtlFocus::Bar(i) => match a {
+                Action::Left => self.ctl_focus = CtlFocus::Bar(i.saturating_sub(1)),
+                Action::Right => self.ctl_focus = CtlFocus::Bar((i + 1).min(CTL_BAR.len() - 1)),
+                Action::Down => self.ctl_focus = CtlFocus::Table(0, 0),
+                Action::Select => match i {
+                    0 => {
+                        let entries = controls::list_presets(&self.paths);
+                        let sel = entries
+                            .iter()
+                            .position(|e| e.name == self.controls.preset)
+                            .unwrap_or(0);
+                        self.modal = Some(Modal::PresetPick { entries, sel });
+                    }
+                    1 => {
+                        let suggestion =
+                            if controls::BUILTIN.contains(&self.controls.preset.as_str()) {
+                                String::new()
+                            } else {
+                                self.controls.preset.clone()
+                            };
+                        self.modal = Some(Modal::TextEdit {
+                            title: "Save controls as preset".into(),
+                            value: suggestion,
+                            target: TextTarget::PresetName,
+                            secret: false,
+                        });
+                    }
+                    2 => {
+                        let name = self.controls.preset.clone();
+                        if controls::BUILTIN.contains(&name.as_str()) {
+                            self.toast("Built-in presets can't be deleted", false);
+                        } else {
+                            self.modal = Some(Modal::Confirm {
+                                kind: ConfirmKind::DeletePreset(name),
+                                sel: 1,
+                            });
+                        }
+                    }
+                    _ => {
+                        let name = self.controls.preset.clone();
+                        if controls::load_preset(&self.paths, &name).is_ok() {
+                            self.load_preset(&name);
+                        } else {
+                            self.load_preset("Default");
+                        }
+                    }
+                },
+                _ => {}
+            },
+            CtlFocus::Table(r, c) => match a {
+                Action::Up => {
+                    self.ctl_focus = if r == 0 {
+                        CtlFocus::Bar(0)
+                    } else {
+                        CtlFocus::Table(r - 1, c)
+                    }
+                }
+                Action::Down => self.ctl_focus = CtlFocus::Table((r + 1).min(rows - 1), c),
+                Action::Left => self.ctl_focus = CtlFocus::Table(r, c.saturating_sub(1)),
+                Action::Right => {
+                    self.ctl_focus = if c + 1 >= CTL_COLS {
+                        CtlFocus::Tune(0)
+                    } else {
+                        CtlFocus::Table(r, c + 1)
+                    }
+                }
+                Action::PageUp => self.ctl_focus = CtlFocus::Table(r.saturating_sub(8), c),
+                Action::PageDown => self.ctl_focus = CtlFocus::Table((r + 8).min(rows - 1), c),
+                Action::Home => self.ctl_focus = CtlFocus::Table(0, c),
+                Action::End => self.ctl_focus = CtlFocus::Table(rows - 1, c),
+                Action::Select => self.start_capture(r, c),
+                Action::Delete | Action::Edit | Action::Backspace => self.clear_cell(r, c),
+                _ => {}
+            },
+            CtlFocus::Tune(i) => match a {
+                Action::Up => {
+                    self.ctl_focus = if i == 0 {
+                        CtlFocus::Bar(CTL_BAR.len() - 1)
+                    } else {
+                        CtlFocus::Tune(i - 1)
+                    }
+                }
+                Action::Down => self.ctl_focus = CtlFocus::Tune((i + 1).min(TUNE_ROWS - 1)),
+                Action::Left => self.adjust_tuning(i, false),
+                Action::Right | Action::Select => self.adjust_tuning(i, true),
+                _ => {}
+            },
+        }
+    }
+}
+
+/// Start the mapper helper and wait for its status line.
+fn start_mapper(cmd: &mut std::process::Command) -> Result<(std::process::Child, String), String> {
+    use std::io::BufRead;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start the mapper: {}", e))?;
+    let stdout = child.stdout.take().ok_or("mapper has no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let fail = |child: &mut std::process::Child, msg: String| {
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(msg)
+    };
+    match rx.recv_timeout(Duration::from_secs(6)) {
+        Ok(line) => match serde_json::from_str::<crate::mapperd::Status>(line.trim()) {
+            Ok(st) if st.ok => Ok((child, st.message)),
+            Ok(st) => fail(&mut child, st.message),
+            Err(_) => fail(
+                &mut child,
+                "the mapper exited unexpectedly (see logs/mapper.log)".into(),
+            ),
+        },
+        Err(_) => fail(&mut child, "the mapper did not respond".into()),
+    }
+}
+
+/// "setup_cool-game_v1.2.exe" -> "Cool Game V1.2"
+pub fn pretty_name(path: &Path) -> String {
+    const JUNK: &[&str] = &[
+        "setup",
+        "installer",
+        "install",
+        "gog",
+        "x64",
+        "win64",
+        "win32",
+    ];
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let words: Vec<String> = stem
+        .split(['_', '-', ' '])
+        .filter(|w| !w.is_empty() && !JUNK.contains(&w.to_lowercase().as_str()))
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().chain(c).collect(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        if stem.is_empty() {
+            "Untitled".into()
+        } else {
+            stem
+        }
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Expand a leading `~` to the home directory.
+pub fn shellexpand(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix('~') {
+        if let Some(h) = dirs::home_dir() {
+            return format!("{}{}", h.display(), rest);
+        }
+    }
+    s.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app(tag: &str) -> App {
+        let root = std::env::temp_dir().join(format!("pk-app-{}-{}", tag, std::process::id()));
+        std::env::set_var("PLAY_KILLER_HOME", &root);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(Paths::new().unwrap(), tx);
+        app.controls = Controls::default();
+        app
+    }
+
+    #[test]
+    fn pad_capture_and_routing() {
+        let mut app = test_app("pad");
+        app.pad_status.count = 1;
+        app.open_controls();
+        // Quick play row, first controller column
+        let row = Bind::ALL.iter().position(|b| *b == Bind::Play).unwrap();
+        app.ctl_focus = CtlFocus::Table(row, KEY_SLOTS);
+        app.dispatch(Action::Select);
+        assert!(app.capture.is_some());
+        app.on_pad(PadSignal {
+            input: PadInput::Paddle1,
+            repeat: false,
+        });
+        assert!(app.capture.is_none());
+        assert_eq!(app.controls.lookup_pad(PadInput::Paddle1), Some(Bind::Play));
+        // Start opens Options from the library; repeats don't fire one-shot commands
+        app.go_back();
+        app.modal = None;
+        app.screen = Screen::Library;
+        app.on_pad(PadSignal {
+            input: PadInput::Start,
+            repeat: true,
+        });
+        assert!(app.modal.is_none());
+        app.on_pad(PadSignal {
+            input: PadInput::Start,
+            repeat: false,
+        });
+        assert!(matches!(app.modal, Some(Modal::Options)));
+        // Swipe down moves down within options
+        let before = app.options_sel;
+        app.on_pad(PadSignal {
+            input: PadInput::TouchSwipeDown,
+            repeat: false,
+        });
+        assert_eq!(app.options_sel, before + 1);
+    }
+
+    #[test]
+    fn keyboard_routing_respects_text_fields() {
+        let mut app = test_app("key");
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        app.on_key(key('o'));
+        assert!(matches!(app.modal, Some(Modal::Options)));
+        app.modal = None;
+        app.open_form(None);
+        app.form.focus = F_NAME;
+        app.on_key(key('q'));
+        app.on_key(key('o'));
+        assert_eq!(app.form.name, "qo");
+        assert!(!app.quit && app.modal.is_none());
+        // a rebound key is honoured outside text fields
+        app.screen = Screen::Library;
+        app.controls.set_key(Bind::Quit, 0, Some("z".into()));
+        app.on_key(key('q'));
+        assert!(!app.quit);
+        app.on_key(key('z'));
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn mapper_handshake() {
+        let mut ok = std::process::Command::new("sh");
+        ok.args([
+            "-c",
+            r#"echo '{"ok":true,"message":"remapping test"}'; sleep 5"#,
+        ])
+        .stdout(Stdio::piped());
+        let (mut child, msg) = start_mapper(&mut ok).unwrap();
+        assert_eq!(msg, "remapping test");
+        child.kill().unwrap();
+        let mut bad = std::process::Command::new("sh");
+        bad.args(["-c", r#"echo '{"ok":false,"message":"no uinput"}'"#])
+            .stdout(Stdio::piped());
+        assert_eq!(start_mapper(&mut bad).unwrap_err(), "no uinput");
+        let mut junk = std::process::Command::new("true");
+        junk.stdout(Stdio::piped());
+        assert!(start_mapper(&mut junk)
+            .unwrap_err()
+            .contains("exited unexpectedly"));
+    }
+
+    #[test]
+    fn ingame_editor_and_profiles() {
+        let mut app = test_app("ig");
+        app.library.games.push(Game {
+            id: "g1".into(),
+            name: "Game One".into(),
+            ..Default::default()
+        });
+        app.open_ingame(Some("g1".into()));
+        assert_eq!(app.ctl_tab, 1);
+        assert!(!app.ig_is_custom());
+        // bind B to a key through the output picker (filter + Enter)
+        let row = app
+            .ig_rows()
+            .iter()
+            .position(|r| *r == IgRow::Button(PadInput::B))
+            .unwrap();
+        app.ig_focus = IgFocus::Row(row, 0);
+        app.dispatch(Action::Select);
+        assert!(matches!(app.modal, Some(Modal::OutPick { .. })));
+        for c in "key f5".chars() {
+            app.dispatch(Action::Char(c));
+        }
+        app.dispatch(Action::Select);
+        assert_eq!(
+            binding_of(&app.ig_profile, BindRef::Button(PadInput::B)).outs,
+            vec![Out::Key("F5".into())]
+        );
+        assert!(app.ig_is_custom(), "editing a game creates its own profile");
+        assert_eq!(
+            mapper::effective(&app.paths, "g1").buttons[&PadInput::B].outs,
+            vec![Out::Key("F5".into())]
+        );
+        // adjust gyro in the Gyro section
+        app.ig_section = 3;
+        app.ig_focus = IgFocus::Row(0, 0);
+        app.dispatch(Action::Right);
+        assert_eq!(app.ig_profile.gyro.act, mapper::GyroAct::Always);
+        // tab switching with LB/RB
+        app.dispatch(Action::PrevTab);
+        assert_eq!(app.ctl_tab, 0);
+        // back to global default
+        app.set_ctl_tab(1);
+        app.ig_focus = IgFocus::Bar(2);
+        app.dispatch(Action::Select);
+        assert!(!app.ig_is_custom());
+        assert_eq!(virtual_ids(&[(0x045e, 0x028e)]), (0x045e, 0x02ea));
+    }
+
+    #[test]
+    fn pretty_names() {
+        assert_eq!(
+            pretty_name(Path::new("/x/setup_cool_game.exe")),
+            "Cool Game"
+        );
+        assert_eq!(pretty_name(Path::new("/x/doom.exe")), "Doom");
+        assert_eq!(pretty_name(Path::new("/x/setup.exe")), "setup");
+    }
+}

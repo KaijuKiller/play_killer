@@ -1,0 +1,25 @@
+play_killer @VERSION@ — portable build for @ARCH@ Linux (glibc >= 2.39, e.g. Arch Linux)
+
+Run it straight from this folder:
+    ./play_killer
+
+While the "play_killer_data" folder sits next to the executable, all settings, library,
+prefixes, covers, control presets and downloaded Proton/Wine builds are stored inside it,
+so the whole folder can be moved or carried on a USB drive. Delete that folder to use
+the normal ~/.config/play_killer and ~/.local/share/play_killer locations instead.
+
+Controllers: SDL3 is built in (nothing to install). It supports the 2026 Steam Controller
+(USB, Bluetooth and its wireless dongle), Steam Deck (both trackpads), the original Steam
+Controller, DualSense / Edge, DualShock 4, Xbox (incl. Elite paddles), Switch Pro and more.
+Remap everything under Options > Controls & presets.
+
+In-game remapping (per-game profiles: gamepad, keyboard, mouse, gyro) needs access to
+/dev/uinput, and Valve/Sony controllers need hidraw access. Set both up once with:
+    ./install.sh --udev          (installs 70-play-killer-controllers.rules, uses sudo)
+Then edit profiles under Options > Controls > "In-game (per game)", or press
+"Controller profile" on a game's page.
+
+To install play_killer for your user (~/.local/bin + app-menu entry):
+    ./install.sh                 (./install.sh --uninstall to remove)
+
+Install wine (pacman -S wine) or enable "Proton downloads" in Options to run games.

@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.5.0] — first public release
+
+- Release packaging: Arch PKGBUILD that builds from the tagged source, portable tarball script,
+  GitHub workflows for checks and releases.
+- License compliance: `THIRD_PARTY_LICENSES.md` (all Rust crates plus the C libraries compiled
+  into the binary), shipped in every package; `cargo deny` license/advisory checks.
+- Code formatted with rustfmt and lint-clean (clippy) in all build variants.
+
+## [0.4.4]
+
+- Detects the CPU architecture of every Wine/Proton build (x86-64, ARM64…). Builds for another
+  CPU are listed in their own "won't run on this PC" section, downloads are split the same way,
+  and launching or saving a game with an incompatible build gives a clear error.
+
+## [0.4.3]
+
+- **Installed Wine/Proton** view: every detected build with source, size and the games using it,
+  with safe removal (system Wine and Steam-managed Proton are locked).
+
+## [0.4.2]
+
+- Explains "Exec format error" (wrong CPU, 32-bit binaries on kernels without IA32 emulation,
+  damaged files) and checks 32-bit support before launching.
+- New Wine prefixes are created in a separate, time-limited step (no more endless
+  "updating configuration"); Mono/Gecko prompts are skipped there.
+- Stop for running games (■ STOP) and installers (Ctrl+K).
+
+## [0.4.1]
+
+- Fixes GE-Proton exiting immediately with code 1 when `python-filelock` isn't installed
+  (built-in fallback).
+- Pre-launch checks (permissions, ownership, noexec/FAT/NTFS mounts, prefix type, display) and
+  plain-English explanations of failed launches; "View last log" on the game page; detailed
+  log headers.
+
+## [0.4.0]
+
+- Per-game in-game controller remapping: virtual Xbox 360 pad, keyboard and mouse via uinput;
+  buttons, combos, turbo/toggle, shift layer, sticks, triggers, trackpads, gyro; templates;
+  live output preview. Separate **Launcher menu** and **In-game** controls tabs.
+
+## [0.3.0]
+
+- SDL3 controller backend with support for the 2026 Steam Controller (both trackpads, rear
+  buttons, QAM, stick/grip touch); legacy SDL2 backend kept as a build option; udev rules.
+
+## [0.2.0]
+
+- Remappable launcher controls (keyboard and controller) with presets, touchpad gestures, rear
+  paddles and analog tuning.
+
+## [0.1.0]
+
+- Initial version: library grid with imgcat/ASCII art, desktop and 10-foot UIs, mouse, keyboard
+  and controller input, Wine/Proton detection, installers, GE-Proton/Wine-GE/Kron4ek downloads,
+  SteamGridDB covers, themes, portable mode.
