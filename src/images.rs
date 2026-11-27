@@ -1,4 +1,4 @@
-//! Image display: inline images via `imgcat` when the terminal supports them,
+//! Image display: iTerm2 inline images via `imgcat` when the terminal supports them,
 //! otherwise coloured ASCII art.
 
 use crate::config::ImageMode;
@@ -24,7 +24,7 @@ pub struct Placement {
 
 #[derive(Debug, Clone)]
 pub enum Backend {
-    /// Inline-image protocol. `imgcat` is the binary used to encode, if installed.
+    /// iTerm2 inline-image protocol. `imgcat` is the binary used to encode, if installed.
     Inline {
         imgcat: Option<PathBuf>,
         tmux: bool,
@@ -42,7 +42,7 @@ pub struct Images {
     ascii: HashMap<Key, Option<Vec<Line<'static>>>>,
 }
 
-/// Does the current terminal understand the imgcat image protocol?
+/// Does the current terminal understand the imgcat (iTerm2) image protocol?
 pub fn terminal_supports_imgcat() -> bool {
     if let Ok(v) = std::env::var("PLAY_KILLER_IMGCAT") {
         return v == "1" || v.eq_ignore_ascii_case("true");

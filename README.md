@@ -1,13 +1,13 @@
 # play_killer
 
-A terminal game & application launcher for running Windows programs on Linux through **Wine** or **Proton**. It's written in Rust and has two UIs: a desktop UI and a 10-foot (TV) UI. You can drive it with the keyboard, the mouse, or a game controller (SDL3, including the 2026 Steam Controller).
+A terminal game & application launcher for running Windows programs on Linux through **Wine** or **Proton**. It's written in Rust with [ratatui](https://ratatui.rs) + crossterm, and it has two UIs: a desktop UI and a 10-foot (TV) UI. You can drive it with the keyboard, the mouse, or a game controller (SDL3, including the 2026 Steam Controller).
 
 It never connects to a game store: you add your own installers and executables.
 
 ## Features
 
 - **Library grid.** Each game shows its name next to an icon. You can switch to **game boxes** (cover art) in Options.
-- **Images through `imgcat`** (the inline-image protocol) when the terminal supports it.
+- **Images through `imgcat`** (the iTerm2 inline-image protocol) when the terminal supports it: iTerm2, WezTerm, Konsole, mintty, Rio, Tabby, Hyper…
   If the `imgcat` program is installed, play_killer uses it to encode the images. Otherwise a built-in encoder writes the same protocol.
   Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
 - **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
@@ -271,4 +271,6 @@ cargo deny check
 play_killer is released under the [MIT License](LICENSE).
 
 Release binaries include third-party code under permissive licenses: Rust crates, plus SDL3 and liblzma, which are compiled into the portable build. The full texts are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); regenerate it with `scripts/third-party-licenses.sh`.
+
+play_killer is an independent project. It isn't affiliated with or endorsed by Valve, Steam, the Wine project, GloriousEggroll, SteamGridDB, Lutris or Heroic. Their names are used only to describe compatibility. play_killer doesn't include or redistribute Wine, Proton or any game; it downloads runners from their official release pages when you ask it to.
 
