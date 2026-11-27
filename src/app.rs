@@ -3906,7 +3906,7 @@ impl App {
                 if t.steam_hidapi {
                     "SDL direct".into()
                 } else {
-                    "Steam Input".into()
+                    "Other apps".into()
                 },
             ),
         ]

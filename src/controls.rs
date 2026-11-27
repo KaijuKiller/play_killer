@@ -1,6 +1,6 @@
 //! Remappable controls (keyboard + controller), tuning values and named presets.
 //!
-//! Works like an emulator's controller config: every launcher command has two keyboard
+//! Every launcher command has two keyboard
 //! slots and three controller slots. The current mapping is saved to `controls.json`;
 //! presets are named snapshots in `controls/` (plus a few built-in ones).
 

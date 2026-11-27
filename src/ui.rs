@@ -2116,7 +2116,7 @@ fn draw_binding_table(f: &mut Frame, app: &mut App, area: Rect, ten: bool) {
             if focused && !capturing {
                 style = Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD);
             }
-            // Flash the cell whose input was just pressed (live feedback, like Dolphin).
+            // Flash the cell whose input was just pressed (live feedback).
             let live = match (c < KEY_SLOTS, &app.last_pad, &app.last_key) {
                 (false, Some((p, at)), _) => {
                     slots.pad[c - KEY_SLOTS] == Some(*p) && at.elapsed().as_millis() < 600

@@ -10,10 +10,7 @@ depends=('glibc' 'gcc-libs' 'sdl3')
 makedepends=('cargo')
 optdepends=('wine: run games with system Wine'
             'python: required by Proton builds'
-            'python-filelock: used by GE-Proton (play_killer ships a fallback)'
-            'wezterm: terminal with imgcat image support'
-            'konsole: terminal with imgcat image support'
-            'steam: Steam Input (optional; SDL3 drives Valve controllers directly)')
+            'python-filelock: used by GE-Proton (play_killer ships a fallback)')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # The release workflow fills in the real checksum of the tag tarball.
