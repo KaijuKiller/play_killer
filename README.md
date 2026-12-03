@@ -214,6 +214,10 @@ Before starting a game or installer, play_killer checks the setup. If something 
 
 **GE-Proton exiting immediately with code 1:** GE-Proton's launcher needs the Python module `filelock`, which Arch doesn't install by default (`python-filelock`). If it's missing, play_killer now supplies a small built-in replacement through `PYTHONPATH` automatically. Installing `python-filelock` works too.
 
+**"ld-linux.so.2: could not open" / 32-bit programs won't start:** most installers, and many older games, are 32-bit Windows programs. Wine and Proton normally run those through your system's 32-bit Linux libraries. Many systems don't install those libraries (on Arch they live in the optional [multilib] repository). Heroic doesn't hit this because it runs Proton inside Valve's Steam Runtime, which brings its own. play_killer handles it like this:
+- **GE-Proton 10 and newer:** play_killer detects the missing libraries and turns on Proton's WoW64 mode (`PROTON_USE_WOW64=1`), which runs 32-bit programs without them. The log header shows a `# note:` line when it does. To force the mode on or off, set `PROTON_USE_WOW64` yourself.
+- **Older Proton builds and non-WoW64 Wine builds:** play_killer stops before launching a 32-bit program and explains the options. Use GE-Proton 10 or newer, or a WoW64 Wine build (Arch's `wine`, or a Kron4ek `…-wow64` download). Or install the 32-bit libraries: on Arch, enable [multilib], then install `lib32-glibc` and your lib32 graphics driver.
+
 **GE-Proton: "err:steam:run_process Failed to create process" (exit code 1):** Proton normally starts programs through a small stand-in for `steam.exe`. That helper can't start programs whose manifest asks for administrator rights (Win32 error 740), which most installers do. The `protonfixes … skipping` and `unable to load native steamclient library` lines next to it are harmless. play_killer avoids the helper where it gets in the way:
 - **Installers** always start directly in the prefix, using Proton's `runinprefix` verb, which is what Steam itself uses for tools. A new Proton prefix is created first, in its own time-limited step.
 - **Games** whose manifest asks for administrator rights start directly too.
@@ -221,7 +225,7 @@ Before starting a game or installer, play_killer checks the setup. If something 
 - The log header shows a `# note:` line whenever a program was started directly, and the error explanation translates the helper's error code.
 
 **When it fails anyway:**
-- If a game or installer exits with an error within 30 seconds, play_killer reads its log and explains the likely cause. It recognises a missing Python module, Proton's Steam helper failing to start the program, an ownership problem, a wineserver version mismatch, a broken prefix, a wrong EXE architecture, missing (32-bit) libraries, no display, Vulkan problems and permission errors. The last log lines are shown too.
+- If a game or installer exits with an error within 30 seconds, play_killer reads its log and explains the likely cause. It recognises a missing Python module, missing 32-bit libraries, Proton's Steam helper failing to start the program, an ownership problem, a wineserver version mismatch, a broken prefix, a wrong EXE architecture, missing (32-bit) libraries, no display, Vulkan problems and permission errors. The last log lines are shown too.
 - **View last log** on a game's page shows the end of its log any time.
 - Every log starts with a header listing the exact command, working directory, environment and runner. That makes problems easy to reproduce in a terminal or to report.
 
@@ -242,6 +246,7 @@ Before starting a game or installer, play_killer checks the setup. If something 
 
 Other environment variables:
 - `PLAY_KILLER_PREFIX_TIMEOUT=<seconds>` changes the 4-minute limit for creating a Wine prefix.
+- `PROTON_USE_WOW64=0|1` overrides play_killer's automatic choice of Proton's WoW64 mode.
 - `PLAY_KILLER_MAPPER_EXE=<path>` uses another binary as the in-game remapping helper (for testing).
 
 Set `PLAY_KILLER_HOME=/some/dir` to keep all of this in one folder instead. `PLAY_KILLER_IMGCAT=1` or `0` forces image support detection on or off.

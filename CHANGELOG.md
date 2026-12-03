@@ -4,6 +4,10 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [0.5.1]
 
+- Fixed 32-bit Windows programs (most installers) failing on systems without 32-bit libraries
+  (`lib/ld-linux.so.2: could not open`, exit code 1). With GE-Proton 10 and newer, play_killer
+  now turns on Proton's WoW64 mode automatically. With older builds it stops before launching
+  and explains the options. The same error in a log is explained too.
 - Fixed GE-Proton installers failing with exit code 1 and
   `err:steam:run_process Failed to create process`. Installers, and programs that ask for
   administrator rights, now start directly in the prefix (Proton's `runinprefix`) instead of

@@ -1800,6 +1800,17 @@ impl App {
             // Keep real errors in the log but drop Wine's flood of "fixme" lines.
             cmd.env("WINEDEBUG", "fixme-all");
         }
+        if g.runner_kind == RunnerKind::Proton
+            && std::env::var_os("PROTON_USE_WOW64").is_none()
+            && !diagnose::host_has_lib32()
+            && diagnose::needs_32bit_host(g.runner_kind, &g.runner)
+            && runners::proton_supports_wow64(&g.runner)
+        {
+            // Without the host's 32-bit libraries, 32-bit programs (most installers) can't start
+            // in Proton's default mode; WoW64 mode runs them through the 64-bit side instead.
+            cmd.env("PROTON_USE_WOW64", "1");
+            env_notes.push("your system has no 32-bit libraries (/lib/ld-linux.so.2), so Proton runs in WoW64 mode (PROTON_USE_WOW64=1)".into());
+        }
         if g.runner_kind == RunnerKind::Proton {
             if let Some(dir) = diagnose::proton_python_path(&g.runner, &self.paths.data) {
                 // GE-Proton imports python-filelock, which Arch doesn't install by default.
@@ -3508,7 +3519,7 @@ impl App {
                     let log = fs::read(&i.log)
                         .map(|b| String::from_utf8_lossy(&b).to_lowercase())
                         .unwrap_or_default();
-                    if log.contains("failed to create process") {
+                    if log.contains("failed to create process") && !log.contains("ld-linux.so.2") {
                         if let Some(g) = self.library.get_mut(&id) {
                             g.proton_direct = Some(true);
                         }
@@ -4682,7 +4693,14 @@ pub fn shellexpand(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Tests that touch process-wide environment variables or run fake runners take this.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn test_app(tag: &str) -> App {
+        let _env = env_lock();
         let root = std::env::temp_dir().join(format!("pk-app-{}-{}", tag, std::process::id()));
         std::env::set_var("PLAY_KILLER_HOME", &root);
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -4829,6 +4847,7 @@ mod tests {
     fn proton_direct_launch_and_fallback() {
         use std::os::unix::fs::PermissionsExt;
         let mut app = test_app("proton");
+        let _env = env_lock();
         let root = app.paths.data.join("fake-proton");
         fs::create_dir_all(root.join("files/bin")).unwrap();
         let calls = root.join("calls.txt");
@@ -4922,6 +4941,86 @@ exit 3
         let p = app.prepare_run(&saved, &exe, "", false).unwrap();
         assert!(p.direct, "remembered for next time");
         assert_eq!(p.cmd.get_args().next().unwrap(), "runinprefix");
+        let _ = fs::remove_dir_all(&app.paths.data);
+    }
+
+    /// No 32-bit libraries on the host (the GPD report: "lib/ld-linux.so.2: could not open"):
+    /// GE-Proton with WoW64 support runs in WoW64 mode; older builds get a clear error for 32-bit programs.
+    #[test]
+    fn proton_without_lib32() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = test_app("lib32");
+        let _env = env_lock();
+        std::env::set_var("PLAY_KILLER_LD32", "/nonexistent/ld-linux.so.2");
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            std::env::set_var("DISPLAY", ":0");
+        }
+        let make_runner = |name: &str, script: &str| -> PathBuf {
+            let root = app.paths.data.join(name);
+            fs::create_dir_all(root.join("files/bin")).unwrap();
+            fs::create_dir_all(root.join("files/lib/wine/i386-unix")).unwrap();
+            fs::write(root.join("proton"), script).unwrap();
+            for f in ["proton", "files/bin/wine"] {
+                if !root.join(f).exists() {
+                    fs::write(root.join(f), "").unwrap();
+                }
+                fs::set_permissions(root.join(f), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            root
+        };
+        let ge10 = make_runner(
+            "ge10",
+            "#!/bin/sh\n# if os.environ.get(\"PROTON_USE_WOW64\")\nexit 0\n",
+        );
+        let ge9 = make_runner("ge9", "#!/bin/sh\nexit 0\n");
+        // a 32-bit PE (machine i386)
+        let mut pe = vec![0u8; 0x48];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c] = 0x40;
+        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        pe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        let exe = app.paths.data.join("setup32.exe");
+        fs::write(&exe, &pe).unwrap();
+        assert_eq!(runners::pe_is_32bit(&exe), Some(true));
+        let mut game = Game {
+            id: "w".into(),
+            name: "WoW".into(),
+            exe: exe.clone(),
+            runner: ge10,
+            runner_kind: RunnerKind::Proton,
+            prefix: app.paths.data.join("prefixes/w"),
+            ..Default::default()
+        };
+        let wow = |c: &std::process::Command| {
+            c.get_envs()
+                .any(|(k, v)| k == "PROTON_USE_WOW64" && v == Some(std::ffi::OsStr::new("1")))
+        };
+        let p = app.prepare_run(&game, &exe, "", true).unwrap();
+        assert!(wow(&p.cmd), "WoW64 mode for the program");
+        assert!(wow(p.init.as_ref().unwrap()), "and for creating the prefix");
+        assert!(fs::read_to_string(&p.log).unwrap().contains("WoW64 mode"));
+
+        game.runner = ge9;
+        let err = app
+            .prepare_run(&game, &exe, "", true)
+            .err()
+            .expect("32-bit program blocked");
+        assert!(err
+            .iter()
+            .any(|p| p.what.contains("32-bit Windows program")));
+        let why = diagnose::explain(
+            Some(1),
+            "wine: lib/ld-linux.so.2: could not open\n0024:err:steam:run_process Failed to create process L\"x\": 2",
+            RunnerKind::Proton,
+            &game.prefix,
+            Some(true),
+        );
+        assert!(
+            why[0].what.contains("32-bit libraries"),
+            "{:?}",
+            why[0].what
+        );
+        std::env::remove_var("PLAY_KILLER_LD32");
         let _ = fs::remove_dir_all(&app.paths.data);
     }
 

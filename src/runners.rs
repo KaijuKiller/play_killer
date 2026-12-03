@@ -435,6 +435,34 @@ pub fn proton_prefix_ready(prefix: &Path) -> bool {
 
 /// Does this Windows program's manifest ask for administrator rights
 /// (`requireAdministrator` or `highestAvailable`)? Most installers do.
+/// The Windows program is 32-bit x86 (PE machine i386). None = not a readable PE file.
+pub fn pe_is_32bit(exe: &Path) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(exe).ok()?;
+    let mut head = [0u8; 0x40];
+    f.read_exact(&mut head).ok()?;
+    if &head[..2] != b"MZ" {
+        return None;
+    }
+    let pe = u32::from_le_bytes([head[0x3c], head[0x3d], head[0x3e], head[0x3f]]) as u64;
+    let mut hdr = [0u8; 6];
+    f.seek(SeekFrom::Start(pe)).ok()?;
+    f.read_exact(&mut hdr).ok()?;
+    if &hdr[..4] != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes([hdr[4], hdr[5]]) == 0x14c)
+}
+
+/// The Proton build can run 32-bit programs without the host's 32-bit libraries
+/// (`PROTON_USE_WOW64=1`, GE-Proton 10 / Proton 10 and later).
+pub fn proton_supports_wow64(runner: &Path) -> bool {
+    Arch::host() == Arch::X86_64
+        && fs::read(runner.join("proton"))
+            .map(|b| b.windows(16).any(|w| w == b"PROTON_USE_WOW64"))
+            .unwrap_or(false)
+}
+
 pub fn requests_admin(exe: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = fs::File::open(exe) else {

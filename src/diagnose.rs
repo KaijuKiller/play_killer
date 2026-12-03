@@ -223,6 +223,23 @@ pub fn needs_32bit_host(kind: RunnerKind, runner: &Path) -> bool {
     })
 }
 
+/// 32-bit Linux programs can start: the 32-bit C library loader is installed.
+/// (`PLAY_KILLER_LD32` points the check elsewhere, for testing.)
+pub fn host_has_lib32() -> bool {
+    let p = std::env::var_os("PLAY_KILLER_LD32")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/lib/ld-linux.so.2"));
+    p.exists()
+}
+
+pub fn lib32_problem(severity: Severity) -> Problem {
+    Problem {
+        severity,
+        what: "This is a 32-bit Windows program, and this Wine/Proton build needs your system's 32-bit libraries to run it, but they aren't installed (/lib/ld-linux.so.2 is missing)".into(),
+        fix: "Easiest: switch the game to GE-Proton 10 or newer (from play_killer's Proton downloads), which play_killer runs in WoW64 mode, so no 32-bit libraries are needed. A WoW64 Wine build works too (Arch's wine package or a Kron4ek …-wow64 download). Or install the 32-bit libraries: on Arch, enable [multilib] in /etc/pacman.conf and install lib32-glibc plus the lib32 graphics driver (lib32-mesa / lib32-vulkan-radeon). Heroic avoids this by running Proton inside Valve's Steam Runtime.".into(),
+    }
+}
+
 pub fn ia32_problem(severity: Severity) -> Problem {
     Problem {
         severity,
@@ -448,6 +465,12 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
     }
     if c.ia32 == Some(false) && needs_32bit_host(c.kind, c.runner) {
         v.push(ia32_problem(Severity::Error));
+    } else if needs_32bit_host(c.kind, c.runner)
+        && !host_has_lib32()
+        && !(c.kind == RunnerKind::Proton && crate::runners::proton_supports_wow64(c.runner))
+        && crate::runners::pe_is_32bit(c.exe) == Some(true)
+    {
+        v.push(lib32_problem(Severity::Error));
     }
 
     // --- the prefix
@@ -707,7 +730,9 @@ pub fn explain(
         ));
     }
     // Proton's steam.exe helper: "Failed to create process L"...": <win32 error>"
-    if l.contains("failed to create process") {
+    if l.contains("ld-linux.so.2") {
+        v.push(lib32_problem(Severity::Error));
+    } else if l.contains("failed to create process") {
         let line = log
             .lines()
             .rev()
