@@ -565,6 +565,8 @@ pub struct Prepared {
     /// First-run Wine prefix setup (`wineboot --init`), run with a time limit before `cmd`.
     pub init: Option<std::process::Command>,
     pub ws: Option<WsKill>,
+    /// Proton program started directly (`runinprefix`), not through Proton's steam.exe helper.
+    pub direct: bool,
 }
 
 /// How to stop every Wine process of a prefix (`wineserver -k`).
@@ -651,7 +653,11 @@ fn run_prefix_init(
         match child.try_wait() {
             Ok(Some(status)) => {
                 done(tx);
-                if status.success() || prefix.join("system.reg").exists() {
+                let ready = match kind {
+                    RunnerKind::Proton => runners::proton_prefix_ready(prefix),
+                    RunnerKind::Wine => prefix.join("system.reg").exists(),
+                };
+                if status.success() || ready {
                     return Ok(());
                 }
                 let text = fs::read(log)
@@ -748,6 +754,7 @@ pub struct RunInfo {
     pub kind: RunnerKind,
     pub prefix: PathBuf,
     pub ws: Option<WsKill>,
+    pub direct: bool,
 }
 
 // ---------------------------------------------------------------- app
@@ -1526,7 +1533,7 @@ impl App {
             return;
         }
         self.ensure_ia32();
-        let prepared = match self.prepare_run(&g, &g.exe, &g.args) {
+        let prepared = match self.prepare_run(&g, &g.exe, &g.args, false) {
             Ok(p) => p,
             Err(problems) => {
                 return self.error(
@@ -1554,6 +1561,7 @@ impl App {
                 kind: g.runner_kind,
                 prefix: g.prefix.clone(),
                 ws: prepared.ws,
+                direct: prepared.direct,
             },
         );
 
@@ -1710,6 +1718,7 @@ impl App {
         g: &Game,
         exe: &Path,
         args: &str,
+        installer: bool,
     ) -> Result<Prepared, Vec<diagnose::Problem>> {
         let ia32 = self.ia32.flatten();
         let arch = self
@@ -1752,6 +1761,25 @@ impl App {
         let mut log = fs::File::create(&log_path).map_err(|e| {
             io_problem(format!("Couldn't create the log {}", log_path.display()), e)
         })?;
+        // Proton: start installers, programs that ask for admin rights, and games that failed
+        // through Proton's steam.exe helper before, directly with `runinprefix`.
+        let (direct, why) = if g.runner_kind != RunnerKind::Proton {
+            (false, "")
+        } else if installer {
+            (true, "installers don't need Proton's Steam helper, which can't start programs that ask for admin rights")
+        } else {
+            match g.proton_direct {
+                Some(true) => (
+                    true,
+                    "this game failed through Proton's Steam helper before",
+                ),
+                Some(false) => (false, ""),
+                None if runners::requests_admin(exe) => {
+                    (true, "the program's manifest asks for administrator rights")
+                }
+                None => (false, ""),
+            }
+        };
         let mut cmd = runners::build_command(
             g.runner_kind,
             &g.runner,
@@ -1759,8 +1787,15 @@ impl App {
             &library::split_args(args),
             &g.prefix,
             &self.paths,
+            direct,
         );
         let mut env_notes = Vec::new();
+        if direct {
+            env_notes.push(format!(
+                "starting the program directly (Proton runinprefix): {}",
+                why
+            ));
+        }
         if std::env::var_os("WINEDEBUG").is_none() {
             // Keep real errors in the log but drop Wine's flood of "fixme" lines.
             cmd.env("WINEDEBUG", "fixme-all");
@@ -1832,7 +1867,35 @@ impl App {
         // is caught. Mono/Gecko prompts are skipped there: they can sit hidden behind Wine's
         // "updating configuration" window and look like a hang (Wine offers them again when a
         // program actually needs them).
-        let init = if g.runner_kind == RunnerKind::Wine && !g.prefix.join("system.reg").exists() {
+        let init = if direct && !runners::proton_prefix_ready(&g.prefix) {
+            // `runinprefix` doesn't create Proton's prefix, so let Proton set it up first.
+            let mut c = std::process::Command::new(g.runner.join("proton"));
+            c.args(["run", "wineboot", "-u"]);
+            for (k, v) in cmd.get_envs() {
+                if let Some(v) = v {
+                    c.env(k, v);
+                }
+            }
+            if let Some(d) = cmd.get_current_dir() {
+                c.current_dir(d);
+            }
+            let o1 = log
+                .try_clone()
+                .map_err(|e| io_problem("Couldn't open the log".into(), e))?;
+            let o2 = log
+                .try_clone()
+                .map_err(|e| io_problem("Couldn't open the log".into(), e))?;
+            c.stdin(Stdio::null()).stdout(o1).stderr(o2);
+            {
+                use std::io::Write;
+                let _ = writeln!(
+                    log,
+                    "# step 1: creating the Proton prefix: {} run wineboot -u",
+                    g.runner.join("proton").display()
+                );
+            }
+            Some(c)
+        } else if g.runner_kind == RunnerKind::Wine && !g.prefix.join("system.reg").exists() {
             let mut c = std::process::Command::new(&g.runner);
             c.args(["wineboot", "--init"]).env("WINEPREFIX", &g.prefix);
             let overrides = match std::env::var("WINEDLLOVERRIDES") {
@@ -1868,6 +1931,7 @@ impl App {
             warnings: problems,
             init,
             ws: wineserver_for(g),
+            direct,
         })
     }
 
@@ -2175,6 +2239,7 @@ impl App {
             added: library::now(),
             last_played: None,
             playtime_secs: 0,
+            proton_direct: None,
         };
 
         if f.installer {
@@ -2182,7 +2247,7 @@ impl App {
                 return self.error("Busy", "Another installer is still running.");
             }
             self.ensure_ia32();
-            let prepared = match self.prepare_run(&game, &path, "") {
+            let prepared = match self.prepare_run(&game, &path, "", true) {
                 Ok(p) => p,
                 Err(problems) => {
                     return self.error(
@@ -2212,6 +2277,7 @@ impl App {
                     kind,
                     prefix: game.prefix.clone(),
                     ws: prepared.ws,
+                    direct: prepared.direct,
                 },
             );
             self.screen = Screen::Library;
@@ -3433,6 +3499,26 @@ impl App {
                 let info = self.run_info.remove(&id);
                 if stopped {
                     return self.toast(format!("{} stopped", name), false);
+                }
+                // Proton's steam.exe helper couldn't start the program (typically one that asks
+                // for admin rights): remember to start this game directly and try once more.
+                if let Some(i) = info.as_ref().filter(|i| {
+                    i.kind == RunnerKind::Proton && !i.direct && code != Some(0) && secs < 30
+                }) {
+                    let log = fs::read(&i.log)
+                        .map(|b| String::from_utf8_lossy(&b).to_lowercase())
+                        .unwrap_or_default();
+                    if log.contains("failed to create process") {
+                        if let Some(g) = self.library.get_mut(&id) {
+                            g.proton_direct = Some(true);
+                        }
+                        self.save_library();
+                        self.toast(
+                            format!("Proton's Steam helper couldn't start {} — starting it directly instead (remembered for next time)", name),
+                            false,
+                        );
+                        return self.launch(&id);
+                    }
                 }
                 match (code, info) {
                     (Some(0), _) => self.toast(format!("{} closed after {}", name, library::format_duration(secs.max(1))), false),
@@ -4735,6 +4821,108 @@ mod tests {
         app.dispatch(Action::Select);
         assert!(!app.ig_is_custom());
         assert_eq!(virtual_ids(&[(0x045e, 0x028e)]), (0x045e, 0x02ea));
+    }
+
+    /// A fake GE-Proton whose steam.exe helper can't start programs (like the GPD report):
+    /// `run` fails with err:steam:run_process, `runinprefix` works, `run wineboot -u` makes the prefix.
+    #[test]
+    fn proton_direct_launch_and_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut app = test_app("proton");
+        let root = app.paths.data.join("fake-proton");
+        fs::create_dir_all(root.join("files/bin")).unwrap();
+        let calls = root.join("calls.txt");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$*" >> '{calls}'
+case "$1 $2" in
+  runinprefix*) exit 0;;
+  "run wineboot") mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx" && touch "$STEAM_COMPAT_DATA_PATH/pfx/system.reg"; exit 0;;
+  run*) echo 'init: unable to load native steamclient library'
+        echo '0024:err:steam:run_process Failed to create process L"Z:\\x\\setup.exe": 740'; exit 1;;
+esac
+exit 3
+"#,
+            calls = calls.display()
+        );
+        let proton = root.join("proton");
+        fs::write(&proton, script).unwrap();
+        fs::set_permissions(&proton, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("files/bin/wine"), "").unwrap();
+        fs::set_permissions(
+            root.join("files/bin/wine"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            std::env::set_var("DISPLAY", ":0");
+        }
+        let exe = app.paths.data.join("setup.exe");
+        fs::write(&exe, b"MZ not really").unwrap();
+        let game = Game {
+            id: "pg".into(),
+            name: "Proton Game".into(),
+            exe: exe.clone(),
+            runner: root.clone(),
+            runner_kind: RunnerKind::Proton,
+            prefix: app.paths.data.join("prefixes/pg"),
+            ..Default::default()
+        };
+        app.library.games.push(game.clone());
+        let run = |mut c: std::process::Command| c.status().unwrap().code();
+
+        // Installer: Proton prefix made first, then started directly.
+        let p = app
+            .prepare_run(&game, &exe, "", true)
+            .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|p| &p.what).collect::<Vec<_>>()));
+        assert!(p.direct);
+        assert_eq!(run(p.init.expect("prefix init")), Some(0));
+        assert!(runners::proton_prefix_ready(&game.prefix));
+        assert_eq!(p.cmd.get_args().next().unwrap(), "runinprefix");
+        assert_eq!(run(p.cmd), Some(0));
+        let log = fs::read_to_string(&p.log).unwrap();
+        assert!(log.contains("runinprefix") && log.contains("installers don't need"));
+
+        // Game: normal `run` first; its failure is explained and remembered.
+        let p = app.prepare_run(&game, &exe, "", false).unwrap();
+        assert!(!p.direct && p.init.is_none());
+        assert_eq!(p.cmd.get_args().next().unwrap(), "run");
+        assert_eq!(run(p.cmd), Some(1));
+        let logged = fs::read_to_string(&p.log).unwrap();
+        let why = diagnose::explain(
+            Some(1),
+            &logged,
+            RunnerKind::Proton,
+            &game.prefix,
+            Some(true),
+        );
+        assert!(
+            why[0].what.contains("administrator rights"),
+            "{:?}",
+            why[0].what
+        );
+        app.run_info.insert(
+            "pg".into(),
+            RunInfo {
+                log: p.log.clone(),
+                warnings: vec![],
+                kind: RunnerKind::Proton,
+                prefix: game.prefix.clone(),
+                ws: None,
+                direct: false,
+            },
+        );
+        app.on_event(AppEvent::GameExited {
+            id: "pg".into(),
+            secs: 1,
+            code: Some(1),
+        });
+        assert_eq!(app.library.get_mut("pg").unwrap().proton_direct, Some(true));
+        let saved = app.library.get_mut("pg").unwrap().clone();
+        let p = app.prepare_run(&saved, &exe, "", false).unwrap();
+        assert!(p.direct, "remembered for next time");
+        assert_eq!(p.cmd.get_args().next().unwrap(), "runinprefix");
+        let _ = fs::remove_dir_all(&app.paths.data);
     }
 
     #[test]

@@ -28,6 +28,9 @@ pub struct Game {
     pub added: u64,
     pub last_played: Option<u64>,
     pub playtime_secs: u64,
+    /// Proton only: start the program directly (`runinprefix`) instead of through Proton's
+    /// steam.exe helper. None = decide automatically.
+    pub proton_direct: Option<bool>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

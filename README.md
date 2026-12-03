@@ -214,8 +214,14 @@ Before starting a game or installer, play_killer checks the setup. If something 
 
 **GE-Proton exiting immediately with code 1:** GE-Proton's launcher needs the Python module `filelock`, which Arch doesn't install by default (`python-filelock`). If it's missing, play_killer now supplies a small built-in replacement through `PYTHONPATH` automatically. Installing `python-filelock` works too.
 
+**GE-Proton: "err:steam:run_process Failed to create process" (exit code 1):** Proton normally starts programs through a small stand-in for `steam.exe`. That helper can't start programs whose manifest asks for administrator rights (Win32 error 740), which most installers do. The `protonfixes … skipping` and `unable to load native steamclient library` lines next to it are harmless. play_killer avoids the helper where it gets in the way:
+- **Installers** always start directly in the prefix, using Proton's `runinprefix` verb, which is what Steam itself uses for tools. A new Proton prefix is created first, in its own time-limited step.
+- **Games** whose manifest asks for administrator rights start directly too.
+- If any other game hits this error, play_killer retries it directly at once and remembers that for the game.
+- The log header shows a `# note:` line whenever a program was started directly, and the error explanation translates the helper's error code.
+
 **When it fails anyway:**
-- If a game or installer exits with an error within 30 seconds, play_killer reads its log and explains the likely cause. It recognises a missing Python module, an ownership problem, a wineserver version mismatch, a broken prefix, a wrong EXE architecture, missing (32-bit) libraries, no display, Vulkan problems and permission errors. The last log lines are shown too.
+- If a game or installer exits with an error within 30 seconds, play_killer reads its log and explains the likely cause. It recognises a missing Python module, Proton's Steam helper failing to start the program, an ownership problem, a wineserver version mismatch, a broken prefix, a wrong EXE architecture, missing (32-bit) libraries, no display, Vulkan problems and permission errors. The last log lines are shown too.
 - **View last log** on a game's page shows the end of its log any time.
 - Every log starts with a header listing the exact command, working directory, environment and runner. That makes problems easy to reproduce in a terminal or to report.
 

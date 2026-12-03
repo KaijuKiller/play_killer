@@ -2,6 +2,16 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.1]
+
+- Fixed GE-Proton installers failing with exit code 1 and
+  `err:steam:run_process Failed to create process`. Installers, and programs that ask for
+  administrator rights, now start directly in the prefix (Proton's `runinprefix`) instead of
+  through Proton's Steam helper. New Proton prefixes are created first, in a time-limited step.
+- Games that hit that error are retried directly at once, and that is remembered per game.
+- The error explanation now translates the helper's Windows error code (740, 2/3, 5, 193…).
+- `STEAM_COMPAT_INSTALL_PATH` is set for Proton launches, as Steam and umu do.
+
 ## [0.5.0] — first public release
 
 - Release packaging: Arch PKGBUILD that builds from the tagged source, portable tarball script,

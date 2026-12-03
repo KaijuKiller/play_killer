@@ -367,6 +367,10 @@ fn steam_client_dir(paths: &Paths) -> PathBuf {
 }
 
 /// Build the command that runs `exe` (an .exe or .msi) with the given runner.
+///
+/// For Proton, `direct` uses the `runinprefix` verb: the program is started directly by Proton's
+/// Wine instead of through Proton's built-in steam.exe helper, whose CreateProcess call can't
+/// start programs that ask for administrator rights (most installers).
 pub fn build_command(
     kind: RunnerKind,
     runner: &Path,
@@ -374,6 +378,7 @@ pub fn build_command(
     args: &[String],
     prefix: &Path,
     paths: &Paths,
+    direct: bool,
 ) -> Command {
     let is_msi = exe
         .extension()
@@ -402,8 +407,11 @@ pub fn build_command(
         }
         RunnerKind::Proton => {
             let mut c = Command::new(runner.join("proton"));
-            c.arg("run");
+            c.arg(if direct { "runinprefix" } else { "run" });
             c.env("STEAM_COMPAT_DATA_PATH", prefix);
+            if let Some(dir) = exe.parent() {
+                c.env("STEAM_COMPAT_INSTALL_PATH", dir);
+            }
             c.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_client_dir(paths));
             c.env("SteamAppId", "0");
             c.env("SteamGameId", "0");
@@ -417,6 +425,76 @@ pub fn build_command(
         }
     }
     cmd
+}
+
+/// True once Proton has created its Wine prefix inside `prefix` (needed before `runinprefix`,
+/// which doesn't set the prefix up itself).
+pub fn proton_prefix_ready(prefix: &Path) -> bool {
+    prefix.join("pfx/system.reg").is_file()
+}
+
+/// Does this Windows program's manifest ask for administrator rights
+/// (`requireAdministrator` or `highestAvailable`)? Most installers do.
+pub fn requests_admin(exe: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = fs::File::open(exe) else {
+        return false;
+    };
+    let mut head = vec![0u8; 4096];
+    let n = f.read(&mut head).unwrap_or(0);
+    head.truncate(n);
+    if n < 0x40 || &head[..2] != b"MZ" {
+        return false;
+    }
+    let u16_at = |b: &[u8], o: usize| {
+        b.get(o..o + 2)
+            .map(|x| u16::from_le_bytes([x[0], x[1]]) as usize)
+    };
+    let u32_at = |b: &[u8], o: usize| {
+        b.get(o..o + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+    };
+    let Some(pe) = u32_at(&head, 0x3c) else {
+        return false;
+    };
+    // PE header + section table may lie beyond the first 4 KiB.
+    let mut hdr = vec![0u8; 24 + 0xF0 + 96 * 40];
+    if f.seek(SeekFrom::Start(pe as u64)).is_err() {
+        return false;
+    }
+    let got = f.read(&mut hdr).unwrap_or(0);
+    hdr.truncate(got);
+    if hdr.get(..4) != Some(&b"PE\0\0"[..]) {
+        return false;
+    }
+    let (Some(nsec), Some(opt)) = (u16_at(&hdr, 6), u16_at(&hdr, 20)) else {
+        return false;
+    };
+    let table = 24 + opt;
+    for i in 0..nsec.min(96) {
+        let o = table + i * 40;
+        let Some(name) = hdr.get(o..o + 8) else { break };
+        if !name.starts_with(b".rsrc") {
+            continue;
+        }
+        let (Some(size), Some(ptr)) = (u32_at(&hdr, o + 16), u32_at(&hdr, o + 20)) else {
+            break;
+        };
+        let size = size.min(32 << 20);
+        let mut rsrc = vec![0u8; size];
+        if f.seek(SeekFrom::Start(ptr as u64)).is_err() || f.read_exact(&mut rsrc).is_err() {
+            return false;
+        }
+        let needle = b"requestedExecutionLevel";
+        return rsrc.windows(needle.len()).enumerate().any(|(at, w)| {
+            w == needle && {
+                let tail = &rsrc[at..(at + 200).min(rsrc.len())];
+                let t = String::from_utf8_lossy(tail);
+                t.contains("requireAdministrator") || t.contains("highestAvailable")
+            }
+        });
+    }
+    false
 }
 
 /// Look through a freshly installed prefix for executables that are probably the game.
@@ -479,6 +557,64 @@ pub fn scan_executables(root: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Builds tiny Windows exes with mingw (skipped when it isn't installed)
+    /// and checks the admin-manifest detection on each.
+    #[test]
+    fn detects_admin_manifest() {
+        use std::process::Command;
+        let ok = |c: &mut Command| c.status().map(|s| s.success()).unwrap_or(false);
+        if !ok(Command::new("x86_64-w64-mingw32-gcc")
+            .arg("--version")
+            .stdout(std::process::Stdio::null()))
+        {
+            eprintln!("mingw not installed; skipping");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("pk-pe-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("m.c"), "int main(void){return 0;}").unwrap();
+        let build = |name: &str, level: Option<&str>| -> PathBuf {
+            let exe = d.join(format!("{name}.exe"));
+            let mut gcc = Command::new("x86_64-w64-mingw32-gcc");
+            gcc.arg(d.join("m.c")).arg("-o").arg(&exe);
+            if let Some(level) = level {
+                fs::write(
+                    d.join(format!("{name}.manifest")),
+                    format!(
+                        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+<trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
+<requestedExecutionLevel level="{level}" uiAccess="false"/>
+</requestedPrivileges></security></trustInfo></assembly>"#
+                    ),
+                )
+                .unwrap();
+                fs::write(
+                    d.join(format!("{name}.rc")),
+                    format!("1 24 \"{name}.manifest\""),
+                )
+                .unwrap();
+                let res = d.join(format!("{name}.res"));
+                assert!(ok(Command::new("x86_64-w64-mingw32-windres")
+                    .current_dir(&d)
+                    .arg(format!("{name}.rc"))
+                    .args(["-O", "coff", "-o"])
+                    .arg(&res)));
+                gcc.arg(res);
+            }
+            assert!(ok(&mut gcc));
+            exe
+        };
+        assert!(requests_admin(&build(
+            "admin",
+            Some("requireAdministrator")
+        )));
+        assert!(requests_admin(&build("highest", Some("highestAvailable"))));
+        assert!(!requests_admin(&build("invoker", Some("asInvoker"))));
+        assert!(!requests_admin(&build("bare", None)));
+        let _ = fs::remove_dir_all(&d);
+    }
 
     fn runner(root: PathBuf, base: Option<PathBuf>, kind: RunnerKind) -> Runner {
         Runner {

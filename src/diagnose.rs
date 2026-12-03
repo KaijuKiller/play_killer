@@ -706,6 +706,50 @@ pub fn explain(
             "Try another Proton version (↓ Proton menu), or delete the prefix if this keeps happening.",
         ));
     }
+    // Proton's steam.exe helper: "Failed to create process L"...": <win32 error>"
+    if l.contains("failed to create process") {
+        let line = log
+            .lines()
+            .rev()
+            .find(|x| x.to_lowercase().contains("failed to create process"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let code: Option<u32> = line
+            .rsplit(':')
+            .next()
+            .and_then(|t| t.split_whitespace().next())
+            .and_then(|t| t.parse().ok());
+        let (why, fix) = match code {
+            Some(740) => (
+                "the program asks for administrator rights (error 740), which Proton's Steam helper can't grant",
+                "play_killer starts such programs directly; if you still see this, press E on the game and make sure the runner is Proton, then launch again.",
+            ),
+            Some(2) | Some(3) => (
+                "Windows couldn't find the program (error 2/3)",
+                "Check the path (press E) — the file may have been moved or the drive unmounted.",
+            ),
+            Some(5) => (
+                "access was denied (error 5)",
+                "Check the file's permissions and that its drive isn't mounted noexec or read-only.",
+            ),
+            Some(193) | Some(216) => (
+                "the file isn't a valid program for this prefix (error 193/216)",
+                "Make sure you picked the real .exe, not a damaged or 32/64-bit mismatched file.",
+            ),
+            _ => (
+                "Windows refused to start it",
+                "play_killer will retry it directly, without the Steam helper. If it still fails, try another Proton version (press E).",
+            ),
+        };
+        v.push(Problem::err(
+            format!(
+                "Proton's built-in Steam helper couldn't start the program: {}",
+                why
+            ),
+            fix,
+        ));
+    }
     if l.contains("is not owned by you") {
         v.push(Problem::err(
             "Wine refused the prefix because another user owns it (often after using sudo)",
@@ -940,6 +984,23 @@ tmpfs /tmp tmpfs rw,nosuid,nodev,noexec 0 0
         let e = explain(Some(1), &log, RunnerKind::Proton, &dir, Some(true));
         assert!(e[0].what.contains("wrong CPU type"), "{:?}", e[0]);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn explains_steam_helper_failure() {
+        let p = Path::new("/home/me/pfx");
+        let log = r#"protonfixes[16756] WARN: Skipping fix execution...
+init: unable to load native steamclient library
+0024:err:steam:run_process Failed to create process L""Z:\home\me\setup.exe"": 740"#;
+        let e = explain_t(Some(1), log, RunnerKind::Proton, p);
+        assert!(e[0].what.contains("administrator rights"), "{:?}", e);
+        let e = explain_t(
+            Some(1),
+            "0024:err:steam:run_process failed to create process\n",
+            RunnerKind::Proton,
+            p,
+        );
+        assert!(e[0].what.contains("Steam helper"), "{:?}", e);
     }
 
     #[test]
