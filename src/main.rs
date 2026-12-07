@@ -53,11 +53,13 @@ OPTIONS:
 KEYS:
     arrows/hjkl move   Enter open   Esc back   A add   / search   E edit
     O options   P Proton downloads   C customize cover   F2 toggle 10-foot/desktop UI   Q quit
+    [ ] previous/next category   F3 show/hide the side menu (desktop UI)
     (all of these can be remapped in Options › Controls & presets)
 
 ENVIRONMENT:
     PLAY_KILLER_HOME   keep all config/data/cache under this directory
     PLAY_KILLER_IMGCAT 1/0 to force inline images on/off
+    PLAY_KILLER_COLORS 256/truecolor to force the colour depth
 ";
 
 fn main() -> Result<()> {
@@ -77,6 +79,7 @@ fn main() -> Result<()> {
 
     let paths = config::Paths::new()?;
     let (tx, rx) = mpsc::channel();
+    theme::detect();
     let mut app = App::new(paths, tx);
     for a in &args {
         match a.as_str() {

@@ -10,7 +10,7 @@ use crate::library::{self, Game, Library};
 use crate::mapper::{self, Binding, Frame, GameProfile, Mapper, Out, PadState};
 use crate::runners::{self, Runner, RunnerKind};
 use crate::sgdb::{self, ImageKind, SgdbGame, SgdbImage};
-use crate::theme::{self, Theme, THEMES};
+use crate::theme::{self, Theme};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +35,7 @@ pub enum Action {
     Proton,
     Add,
     ToggleUi,
+    Sidebar,
     Quit,
     Search,
     Edit,
@@ -84,6 +85,12 @@ pub enum Hit {
     IgCell(usize, usize),
     Profile,
     ViewLog,
+    /// A row of the desktop side menu.
+    SideRow(usize),
+    /// The side menu's hide/show button.
+    SideToggle,
+    /// A 10-foot category tab (index into `shelves()`).
+    ShelfTab(usize),
 }
 
 /// Results from background threads.
@@ -134,6 +141,47 @@ pub enum AppEvent {
     },
 }
 
+/// Which games the library grid shows: everything, one category, or the uncategorized ones.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Shelf {
+    #[default]
+    All,
+    Cat(String),
+    Uncategorized,
+}
+
+impl Shelf {
+    pub fn label(&self) -> String {
+        match self {
+            Shelf::All => "All games".into(),
+            Shelf::Cat(c) => c.clone(),
+            Shelf::Uncategorized => "Uncategorized".into(),
+        }
+    }
+    /// Key used for the side menu's collapsed list.
+    pub fn key(&self) -> String {
+        match self {
+            Shelf::All => "\u{1}all".into(),
+            Shelf::Cat(c) => c.to_lowercase(),
+            Shelf::Uncategorized => "\u{1}uncategorized".into(),
+        }
+    }
+}
+
+/// One line of the desktop side menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideRow {
+    /// A section header: the shelf it shows, its game count, and whether it has games listed
+    /// under it that can be collapsed.
+    Header {
+        shelf: Shelf,
+        count: usize,
+        collapsible: bool,
+    },
+    /// A game (library index) listed under a section.
+    Game { shelf: Shelf, index: usize },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Library,
@@ -148,6 +196,8 @@ pub enum Screen {
 pub enum OptRow {
     UiMode,
     Display,
+    Sidebar,
+    Categories,
     Theme,
     Images,
     ProtonDl,
@@ -171,9 +221,10 @@ pub const F_PREFIX: usize = 4;
 pub const F_ARGS: usize = 5;
 pub const F_DESC: usize = 6;
 pub const F_ICON: usize = 7;
-pub const F_SAVE: usize = 8;
-pub const F_CANCEL: usize = 9;
-pub const FORM_ROWS: usize = 10;
+pub const F_CATS: usize = 8;
+pub const F_SAVE: usize = 9;
+pub const F_CANCEL: usize = 10;
+pub const FORM_ROWS: usize = 11;
 
 #[derive(Debug, Clone, Default)]
 pub struct Form {
@@ -186,6 +237,8 @@ pub struct Form {
     pub args: String,
     pub description: String,
     pub icon: String,
+    /// Category labels the game is filed under.
+    pub categories: Vec<String>,
     pub focus: usize,
 }
 
@@ -307,6 +360,11 @@ pub enum ConfirmKind {
     },
     /// Downloading a build for a different CPU than this PC.
     DownloadForeign(Box<Asset>),
+    /// Deleting a category label (its games stay). `pick` is the category popup's state.
+    DeleteCategory {
+        name: String,
+        pick: Option<Vec<String>>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -314,6 +372,16 @@ pub enum TextTarget {
     SgdbKey,
     SgdbSearch,
     PresetName,
+    /// A new category label, then back to the category popup.
+    NewCategory {
+        pick: Option<Vec<String>>,
+    },
+    /// Renaming a category label, then back to the category popup.
+    RenameCategory {
+        old: String,
+        pick: Option<Vec<String>>,
+        sel: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +427,12 @@ pub enum Modal {
     TemplatePick {
         sel: usize,
     },
+    /// Category labels: pick the ones a game is filed under (`pick` = checked labels, from the
+    /// game form), or manage them (rename, delete, reorder) when `pick` is None.
+    Categories {
+        pick: Option<Vec<String>>,
+        sel: usize,
+    },
 }
 
 impl Modal {
@@ -373,6 +447,7 @@ impl Modal {
             ConfirmKind::Uninstall { .. } => vec!["Remove from library", "Cancel"],
             ConfirmKind::RemoveRunner(_)
             | ConfirmKind::DeletePreset(_)
+            | ConfirmKind::DeleteCategory { .. }
             | ConfirmKind::DeleteRunner { .. } => vec!["Delete", "Cancel"],
             ConfirmKind::DownloadForeign(_) => vec!["Download anyway", "Cancel"],
         }
@@ -768,6 +843,13 @@ pub struct App {
     pub ui_mode: UiMode,
     pub screen: Screen,
     pub modal: Option<Modal>,
+    /// The category the library grid shows (side menu in desktop mode, tabs in 10-foot mode).
+    pub shelf: Shelf,
+    /// Desktop: keyboard/controller focus is in the side menu (else in the grid).
+    pub side_focus: bool,
+    /// Desktop: highlighted row of the side menu, and its first visible row.
+    pub side_sel: usize,
+    pub side_scroll: usize,
 
     pub sel: usize,
     pub grid_scroll: usize,
@@ -853,6 +935,10 @@ impl App {
         App {
             theme: theme::by_name(&settings.theme),
             ui_mode: settings.default_ui_mode,
+            shelf: Shelf::All,
+            side_focus: false,
+            side_sel: 0,
+            side_scroll: 0,
             settings,
             library,
             runners,
@@ -929,15 +1015,155 @@ impl App {
         self.ui_mode == UiMode::TenFoot
     }
 
+    /// Library indexes the grid shows: the current shelf, narrowed by the search text.
     pub fn visible(&self) -> Vec<usize> {
+        self.shelf_games(&self.shelf)
+    }
+
+    /// Library indexes on a shelf that match the search text.
+    pub fn shelf_games(&self, shelf: &Shelf) -> Vec<usize> {
         let f = self.filter.to_lowercase();
         self.library
             .games
             .iter()
             .enumerate()
+            .filter(|(_, g)| match shelf {
+                Shelf::All => true,
+                Shelf::Cat(c) => g.categories.iter().any(|x| x.eq_ignore_ascii_case(c)),
+                Shelf::Uncategorized => g.categories.is_empty(),
+            })
             .filter(|(_, g)| f.is_empty() || g.name.to_lowercase().contains(&f))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Shelves in display order: all games, each category, then uncategorized games (only
+    /// when there are categories and some games have none).
+    pub fn shelves(&self) -> Vec<Shelf> {
+        let mut v = vec![Shelf::All];
+        v.extend(self.library.categories.iter().cloned().map(Shelf::Cat));
+        if !self.library.categories.is_empty()
+            && self.library.games.iter().any(|g| g.categories.is_empty())
+        {
+            v.push(Shelf::Uncategorized);
+        }
+        v
+    }
+
+    pub fn shelf_collapsed(&self, shelf: &Shelf) -> bool {
+        let k = shelf.key();
+        self.settings
+            .collapsed
+            .iter()
+            .any(|c| c.to_lowercase() == k)
+    }
+
+    /// The desktop side menu, top to bottom. "All games" lists every game only when there are
+    /// no categories; otherwise it is a single row and the games are listed under their
+    /// categories (a game with several categories appears under each).
+    pub fn side_rows(&self) -> Vec<SideRow> {
+        let mut rows = Vec::new();
+        let has_cats = self.shelves().len() > 1;
+        for shelf in self.shelves() {
+            let games = self.shelf_games(&shelf);
+            let collapsible = !(has_cats && shelf == Shelf::All);
+            rows.push(SideRow::Header {
+                shelf: shelf.clone(),
+                count: games.len(),
+                collapsible,
+            });
+            if collapsible && !self.shelf_collapsed(&shelf) {
+                rows.extend(games.into_iter().map(|index| SideRow::Game {
+                    shelf: shelf.clone(),
+                    index,
+                }));
+            }
+        }
+        rows
+    }
+
+    /// Desktop mode with the side menu shown.
+    pub fn sidebar_shown(&self) -> bool {
+        !self.tenfoot() && self.settings.sidebar
+    }
+
+    /// Show another shelf in the grid, keeping the selected game if it is on it.
+    pub fn set_shelf(&mut self, shelf: Shelf) {
+        if self.shelf == shelf {
+            return;
+        }
+        let keep = self.selected_game().map(|g| g.id.clone());
+        self.shelf = shelf;
+        self.sel = 0;
+        if let Some(id) = keep {
+            self.select_game_id(&id);
+        }
+    }
+
+    /// Falls back to "All games" when the shown category no longer exists; clamps selections.
+    pub fn fix_shelf(&mut self) {
+        if !self.shelves().contains(&self.shelf) {
+            self.shelf = Shelf::All;
+        }
+        let len = self.visible().len();
+        if self.sel >= len {
+            self.sel = len.saturating_sub(1);
+        }
+        let n = self.side_rows().len();
+        if self.side_sel >= n {
+            self.side_sel = n.saturating_sub(1);
+        }
+    }
+
+    /// Next/previous shelf (LB/RB, [ ]): the 10-foot tabs, or the side menu's sections.
+    fn cycle_shelf(&mut self, fwd: bool) {
+        let shelves = self.shelves();
+        let n = shelves.len();
+        if n < 2 {
+            return;
+        }
+        let i = shelves.iter().position(|s| *s == self.shelf).unwrap_or(0);
+        let next = shelves[if fwd { (i + 1) % n } else { (i + n - 1) % n }].clone();
+        self.set_shelf(next.clone());
+        self.side_to_shelf(&next);
+    }
+
+    /// Moves the side menu's highlight to a shelf's header.
+    fn side_to_shelf(&mut self, shelf: &Shelf) {
+        if let Some(i) = self
+            .side_rows()
+            .iter()
+            .position(|r| matches!(r, SideRow::Header { shelf: s, .. } if s == shelf))
+        {
+            self.side_sel = i;
+        }
+    }
+
+    /// Collapses or opens a side-menu section (remembered across restarts).
+    pub fn toggle_collapsed(&mut self, shelf: &Shelf) {
+        let k = shelf.key();
+        if self.shelf_collapsed(shelf) {
+            self.settings.collapsed.retain(|c| c.to_lowercase() != k);
+        } else {
+            self.settings.collapsed.push(k);
+        }
+        self.save_settings();
+        self.side_to_shelf(shelf);
+    }
+
+    /// Shows or hides the desktop side menu.
+    pub fn toggle_sidebar(&mut self) {
+        self.settings.sidebar = !self.settings.sidebar;
+        self.side_focus = false;
+        self.save_settings();
+        self.toast(
+            if self.settings.sidebar {
+                "Side menu shown"
+            } else {
+                "Side menu hidden (F3 brings it back)"
+            },
+            false,
+        );
     }
 
     pub fn selected_game(&self) -> Option<&Game> {
@@ -971,6 +1197,8 @@ impl App {
         let mut v = vec![
             OptRow::UiMode,
             OptRow::Display,
+            OptRow::Sidebar,
+            OptRow::Categories,
             OptRow::Theme,
             OptRow::Images,
             OptRow::ProtonDl,
@@ -1071,7 +1299,16 @@ impl App {
         match a {
             Action::ToggleUi => {
                 self.ui_mode = self.ui_mode.toggle();
+                self.side_focus = false;
                 self.toast(format!("{} UI", self.ui_mode.label()), false);
+                return;
+            }
+            Action::Sidebar if self.modal.is_none() => {
+                if self.tenfoot() {
+                    self.toast("The side menu is part of the desktop UI", false);
+                } else {
+                    self.toggle_sidebar();
+                }
                 return;
             }
             Action::Click(x, y) => {
@@ -1271,7 +1508,150 @@ impl App {
                 self.ctl_focus = CtlFocus::Tune(i);
                 self.adjust_tuning(i, true);
             }
+            Hit::SideRow(i) => {
+                self.screen = Screen::Library;
+                self.top_focus = None;
+                self.side_focus = true;
+                let again = self.side_sel == i;
+                self.side_sel = i;
+                match self.side_rows().get(i).cloned() {
+                    Some(SideRow::Header {
+                        shelf, collapsible, ..
+                    }) => {
+                        self.set_shelf(shelf.clone());
+                        // clicking a header opens/closes its section
+                        if collapsible && (mouse || again) {
+                            self.toggle_collapsed(&shelf);
+                        }
+                    }
+                    Some(SideRow::Game { shelf, index }) => {
+                        self.set_shelf(shelf);
+                        let id = self.library.games[index].id.clone();
+                        self.select_game_id(&id);
+                        if again {
+                            self.open_details();
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Hit::SideToggle => self.toggle_sidebar(),
+            Hit::ShelfTab(i) => {
+                if let Some(s) = self.shelves().get(i).cloned() {
+                    self.top_focus = None;
+                    self.set_shelf(s);
+                }
+            }
             Hit::OptionRow(_) | Hit::ModalButton(_) => {}
+        }
+    }
+
+    /// Follows the side menu's highlight: show its section in the grid and select its game.
+    fn side_follow(&mut self) {
+        match self.side_rows().get(self.side_sel).cloned() {
+            Some(SideRow::Header { shelf, .. }) => self.set_shelf(shelf),
+            Some(SideRow::Game { shelf, index }) => {
+                self.set_shelf(shelf);
+                let id = self.library.games[index].id.clone();
+                self.select_game_id(&id);
+            }
+            None => {}
+        }
+    }
+
+    /// Keyboard/controller input while the side menu has focus.
+    fn side_action(&mut self, a: Action) {
+        let rows = self.side_rows();
+        let n = rows.len();
+        if n == 0 {
+            self.side_focus = false;
+            return self.library_action(a);
+        }
+        self.side_sel = self.side_sel.min(n - 1);
+        let row = rows[self.side_sel].clone();
+        match a {
+            Action::Up => {
+                if self.side_sel == 0 {
+                    self.top_focus = Some(self.top_buttons().len() - 1);
+                    self.side_focus = false;
+                    return;
+                }
+                self.side_sel -= 1;
+                self.side_follow();
+            }
+            Action::Down => {
+                if self.side_sel + 1 < n {
+                    self.side_sel += 1;
+                    self.side_follow();
+                }
+            }
+            Action::PageUp => {
+                self.side_sel = self.side_sel.saturating_sub(10);
+                self.side_follow();
+            }
+            Action::PageDown => {
+                self.side_sel = (self.side_sel + 10).min(n - 1);
+                self.side_follow();
+            }
+            Action::Home => {
+                self.side_sel = 0;
+                self.side_follow();
+            }
+            Action::End => {
+                self.side_sel = n - 1;
+                self.side_follow();
+            }
+            Action::Right | Action::Tab | Action::Back => self.side_focus = false,
+            Action::Left => match row {
+                SideRow::Game { shelf, .. } => self.side_to_shelf(&shelf),
+                SideRow::Header {
+                    shelf,
+                    collapsible: true,
+                    ..
+                } if !self.shelf_collapsed(&shelf) => self.toggle_collapsed(&shelf),
+                _ => {}
+            },
+            Action::Select => match row {
+                SideRow::Header {
+                    shelf,
+                    collapsible: true,
+                    ..
+                } => {
+                    self.set_shelf(shelf.clone());
+                    self.toggle_collapsed(&shelf);
+                }
+                SideRow::Header { shelf, .. } => {
+                    self.set_shelf(shelf);
+                    self.side_focus = false;
+                }
+                SideRow::Game { .. } => {
+                    self.side_follow();
+                    self.open_details();
+                }
+            },
+            _ => self.library_global(a),
+        }
+    }
+
+    /// Puts the side menu's highlight on the grid's selected game (or its section header).
+    fn side_from_grid(&mut self) {
+        let rows = self.side_rows();
+        let sel = self.selected_game().map(|g| g.id.clone());
+        let at = rows
+            .iter()
+            .position(|r| match (r, &sel) {
+                (SideRow::Game { shelf, index }, Some(id)) => {
+                    *shelf == self.shelf && self.library.games[*index].id == *id
+                }
+                _ => false,
+            })
+            .or_else(|| {
+                rows.iter().position(
+                    |r| matches!(r, SideRow::Header { shelf, .. } if *shelf == self.shelf),
+                )
+            });
+        if let Some(i) = at {
+            self.side_sel = i;
         }
     }
 
@@ -1340,16 +1720,30 @@ impl App {
             match a {
                 Action::Left | Action::BackTab => self.top_focus = Some(tf.saturating_sub(1)),
                 Action::Right | Action::Tab => self.top_focus = Some((tf + 1).min(btns.len() - 1)),
-                Action::Down | Action::Back => self.top_focus = None,
+                Action::Down | Action::Back => {
+                    self.top_focus = None;
+                    // the leftmost buttons drop into the side menu, the rest into the grid
+                    if self.sidebar_shown() && tf == 0 && a == Action::Down {
+                        self.side_focus = true;
+                        self.side_from_grid();
+                    }
+                }
                 Action::Select => self.activate(btns[tf], false),
                 Action::Up => {}
                 _ => self.library_global(a),
             }
             return;
         }
+        if self.side_focus && self.sidebar_shown() {
+            return self.side_action(a);
+        }
         let cols = self.grid_cols.max(1);
         let page = cols * self.grid_rows_vis.max(1);
         match a {
+            Action::Left if self.sidebar_shown() && (len == 0 || self.sel.is_multiple_of(cols)) => {
+                self.side_focus = true;
+                self.side_from_grid();
+            }
             Action::Up => {
                 if self.sel < cols {
                     self.top_focus = Some(self.top_buttons().len() - 1);
@@ -1402,6 +1796,8 @@ impl App {
                 self.searching = true;
             }
             Action::Quit => self.quit = true,
+            Action::NextTab => self.cycle_shelf(true),
+            Action::PrevTab => self.cycle_shelf(false),
             Action::Play => {
                 if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
                     self.launch(&id);
@@ -1431,7 +1827,7 @@ impl App {
         }
     }
 
-    fn open_details(&mut self) {
+    pub(crate) fn open_details(&mut self) {
         if let Some(id) = self.selected_game().map(|g| g.id.clone()) {
             self.detail_id = id;
             self.detail_sel = 0;
@@ -2015,6 +2411,34 @@ impl App {
 
     // ------------------------------------------------------------ add / edit form
 
+    /// The category popup: `pick` = Some(labels checked for the game form), None = manage.
+    pub fn open_categories(&mut self, pick: Option<Vec<String>>) {
+        self.modal = Some(Modal::Categories { pick, sel: 0 });
+    }
+
+    /// Renames a category in the library, the sidebar's collapsed list and the open form.
+    fn rename_category(&mut self, old: &str, new: &str) {
+        self.library.rename_category(old, new);
+        for c in self
+            .settings
+            .collapsed
+            .iter_mut()
+            .chain(self.form.categories.iter_mut())
+        {
+            if c.eq_ignore_ascii_case(old) {
+                *c = new.to_string();
+            }
+        }
+        if let Shelf::Cat(c) = &mut self.shelf {
+            if c.eq_ignore_ascii_case(old) {
+                *c = new.to_string();
+            }
+        }
+        self.save_library();
+        self.save_settings();
+        self.toast(format!("Renamed \"{}\" to \"{}\"", old, new), false);
+    }
+
     pub fn open_form(&mut self, edit: Option<&str>) {
         self.top_focus = None;
         let default_runner = self
@@ -2046,6 +2470,7 @@ impl App {
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_default(),
+                categories: g.categories.clone(),
                 focus: F_NAME,
             },
             None => Form {
@@ -2168,13 +2593,14 @@ impl App {
                     true,
                 )));
             }
+            F_CATS => self.open_categories(Some(self.form.categories.clone())),
             F_SAVE => self.form_submit(),
             F_CANCEL => self.go_back(),
             _ => self.form.focus = (self.form.focus + 1) % FORM_ROWS,
         }
     }
 
-    fn form_submit(&mut self) {
+    pub(crate) fn form_submit(&mut self) {
         let f = self.form.clone();
         let path = PathBuf::from(shellexpand(f.path.trim()));
         if !path.is_file() {
@@ -2222,6 +2648,7 @@ impl App {
                 g.prefix = prefix;
                 g.args = f.args.trim().to_string();
                 g.description = f.description.trim().to_string();
+                g.categories = f.categories.clone();
                 if g.icon != icon {
                     if let Some(p) = &icon {
                         self.images.invalidate(p);
@@ -2251,6 +2678,7 @@ impl App {
             last_played: None,
             playtime_secs: 0,
             proton_direct: None,
+            categories: f.categories.clone(),
         };
 
         if f.installer {
@@ -2373,12 +2801,18 @@ impl App {
                 self.ui_mode = self.settings.default_ui_mode;
             }
             OptRow::Display => self.settings.display_style = self.settings.display_style.toggle(),
+            OptRow::Sidebar => {
+                self.settings.sidebar = !self.settings.sidebar;
+                self.side_focus = false;
+            }
+            OptRow::Categories => self.open_categories(None),
             OptRow::Theme => {
-                let n = THEMES.len();
+                let themes = theme::all();
+                let n = themes.len();
                 let i = theme::index_of(&self.settings.theme);
                 let i = if fwd { (i + 1) % n } else { (i + n - 1) % n };
-                self.settings.theme = THEMES[i].name.into();
-                self.theme = THEMES[i];
+                self.settings.theme = themes[i].name.into();
+                self.theme = themes[i];
             }
             OptRow::Images => {
                 self.settings.image_mode = if fwd {
@@ -2504,6 +2938,15 @@ impl App {
                     Some(Modal::TemplatePick { sel: i })
                 }
             }
+            (Modal::Categories { pick, sel }, Hit::ListRow(i)) => {
+                let m = Modal::Categories { pick, sel: i };
+                // pick mode toggles on the first click; manage mode renames on a second click
+                if sel == i || matches!(&m, Modal::Categories { pick: Some(_), .. }) {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
             (Modal::PresetPick { entries, sel }, Hit::ListRow(i)) => {
                 let m = Modal::PresetPick { entries, sel: i };
                 if sel == i {
@@ -2594,10 +3037,21 @@ impl App {
                         kind,
                         sel: (sel + 1).min(n - 1),
                     }),
-                    Action::Back | Action::Quit => None,
+                    Action::Back | Action::Quit => match kind {
+                        ConfirmKind::DeleteCategory { pick, .. } => {
+                            Some(Modal::Categories { pick, sel: 0 })
+                        }
+                        _ => None,
+                    },
                     Action::Select => {
                         let label = Modal::confirm_buttons(&kind)[sel.min(n - 1)];
                         match (&kind, label) {
+                            (ConfirmKind::DeleteCategory { pick, .. }, "Cancel") => {
+                                return Some(Modal::Categories {
+                                    pick: pick.clone(),
+                                    sel: 0,
+                                });
+                            }
                             (_, "Cancel") => {}
                             (ConfirmKind::Uninstall { id, .. }, l) => {
                                 let id = id.clone();
@@ -2616,6 +3070,33 @@ impl App {
                             (ConfirmKind::DownloadForeign(asset), _) => {
                                 let a = (**asset).clone();
                                 self.start_download(a);
+                            }
+                            (ConfirmKind::DeleteCategory { name, pick }, l) => {
+                                let mut pick = pick.clone();
+                                if l == "Delete" {
+                                    let name = name.clone();
+                                    self.library.delete_category(&name);
+                                    self.settings
+                                        .collapsed
+                                        .retain(|c| !c.eq_ignore_ascii_case(&name));
+                                    if let Some(p) = pick.as_mut() {
+                                        p.retain(|c| !c.eq_ignore_ascii_case(&name));
+                                    }
+                                    self.form
+                                        .categories
+                                        .retain(|c| !c.eq_ignore_ascii_case(&name));
+                                    self.save_library();
+                                    self.save_settings();
+                                    self.fix_shelf();
+                                    self.toast(
+                                        format!(
+                                            "Deleted category \"{}\" (its games are kept)",
+                                            name
+                                        ),
+                                        false,
+                                    );
+                                }
+                                return Some(Modal::Categories { pick, sel: 0 });
                             }
                             (ConfirmKind::DeletePreset(name), _) => {
                                 match controls::delete_preset(&self.paths, name) {
@@ -2651,10 +3132,17 @@ impl App {
                     }
                     Action::ClearLine => value.clear(),
                     Action::Back => {
-                        if matches!(target, TextTarget::SgdbKey) {
-                            return Some(Modal::Options);
-                        }
-                        return None;
+                        return match target {
+                            TextTarget::SgdbKey => Some(Modal::Options),
+                            TextTarget::NewCategory { pick } => {
+                                let sel = self.library.categories.len();
+                                Some(Modal::Categories { pick, sel })
+                            }
+                            TextTarget::RenameCategory { pick, sel, .. } => {
+                                Some(Modal::Categories { pick, sel })
+                            }
+                            _ => None,
+                        };
                     }
                     Action::Select => {
                         match target {
@@ -2689,6 +3177,39 @@ impl App {
                                     c.term = value.trim().to_string();
                                 }
                                 self.cover_search();
+                            }
+                            TextTarget::NewCategory { mut pick } => {
+                                let Some(name) = self.library.add_category(&value) else {
+                                    let sel = self.library.categories.len();
+                                    return Some(Modal::Categories { pick, sel });
+                                };
+                                if let Some(p) = pick.as_mut() {
+                                    if !p.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+                                        p.push(name.clone());
+                                    }
+                                }
+                                self.save_library();
+                                let sel = self
+                                    .library
+                                    .categories
+                                    .iter()
+                                    .position(|c| *c == name)
+                                    .unwrap_or(0);
+                                return Some(Modal::Categories { pick, sel });
+                            }
+                            TextTarget::RenameCategory { old, mut pick, sel } => {
+                                let new = value.trim().to_string();
+                                if !new.is_empty() && new != old {
+                                    self.rename_category(&old, &new);
+                                    for list in pick.iter_mut() {
+                                        for c in list.iter_mut() {
+                                            if c.eq_ignore_ascii_case(&old) {
+                                                *c = new.clone();
+                                            }
+                                        }
+                                    }
+                                }
+                                return Some(Modal::Categories { pick, sel });
                             }
                         }
                         return None;
@@ -2801,6 +3322,100 @@ impl App {
                     _ => {}
                 }
                 Some(Modal::TemplatePick { sel })
+            }
+            Modal::Categories { mut pick, mut sel } => {
+                // rows: every category, then "+ New category"
+                let cats = self.library.categories.clone();
+                let n = cats.len() + 1;
+                sel = sel.min(n - 1);
+                let cur = cats.get(sel).cloned();
+                match a {
+                    Action::Up | Action::BackTab => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::Home => sel = 0,
+                    Action::End => sel = n - 1,
+                    Action::Back | Action::Quit | Action::Options => {
+                        return match pick {
+                            Some(p) => {
+                                // keep the user's category order
+                                self.form.categories = cats
+                                    .iter()
+                                    .filter(|c| p.iter().any(|x| x.eq_ignore_ascii_case(c)))
+                                    .cloned()
+                                    .collect();
+                                None
+                            }
+                            None => Some(Modal::Options),
+                        };
+                    }
+                    Action::Select | Action::Char(' ') => match (cur, pick.as_mut()) {
+                        (None, _) => {
+                            return Some(Modal::TextEdit {
+                                title: "New category".into(),
+                                value: String::new(),
+                                target: TextTarget::NewCategory { pick },
+                                secret: false,
+                            })
+                        }
+                        (Some(c), Some(p)) => {
+                            if let Some(i) = p.iter().position(|x| x.eq_ignore_ascii_case(&c)) {
+                                p.remove(i);
+                            } else {
+                                p.push(c);
+                            }
+                        }
+                        (Some(c), None) => {
+                            return Some(Modal::TextEdit {
+                                title: format!("Rename category \"{}\"", c),
+                                value: c.clone(),
+                                target: TextTarget::RenameCategory { old: c, pick, sel },
+                                secret: false,
+                            })
+                        }
+                    },
+                    Action::Edit | Action::Char('r') | Action::Proton => {
+                        if let Some(c) = cur {
+                            return Some(Modal::TextEdit {
+                                title: format!("Rename category \"{}\"", c),
+                                value: c.clone(),
+                                target: TextTarget::RenameCategory { old: c, pick, sel },
+                                secret: false,
+                            });
+                        }
+                    }
+                    Action::Add | Action::Char('n') => {
+                        return Some(Modal::TextEdit {
+                            title: "New category".into(),
+                            value: String::new(),
+                            target: TextTarget::NewCategory { pick },
+                            secret: false,
+                        })
+                    }
+                    Action::Delete | Action::Char('x') => {
+                        if let Some(name) = cur {
+                            return Some(Modal::Confirm {
+                                kind: ConfirmKind::DeleteCategory { name, pick },
+                                sel: 1,
+                            });
+                        }
+                    }
+                    Action::PrevTab | Action::NextTab | Action::PageUp | Action::PageDown => {
+                        if let Some(c) = cur {
+                            let dir = if matches!(a, Action::PrevTab | Action::PageUp) {
+                                -1
+                            } else {
+                                1
+                            };
+                            self.library.move_category(&c, dir);
+                            self.save_library();
+                            if let Some(i) = self.library.categories.iter().position(|x| *x == c) {
+                                sel = i;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Some(Modal::Categories { pick, sel })
             }
             Modal::PresetPick { entries, mut sel } => {
                 let n = entries.len().max(1);
@@ -5022,6 +5637,215 @@ exit 3
         );
         std::env::remove_var("PLAY_KILLER_LD32");
         let _ = fs::remove_dir_all(&app.paths.data);
+    }
+
+    fn cat_app(tag: &str) -> App {
+        let mut app = test_app(tag);
+        for (i, (name, cats)) in [
+            ("Alpha", vec!["RPG"]),
+            ("Bravo", vec!["RPG", "Favorites"]),
+            ("Charlie", vec![]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.library.games.push(Game {
+                id: format!("g{i}"),
+                name: name.into(),
+                categories: cats.into_iter().map(String::from).collect(),
+                ..Default::default()
+            });
+        }
+        app.library.categories = vec!["Favorites".into(), "RPG".into()];
+        app
+    }
+
+    #[test]
+    fn side_menu_navigation_and_folding() {
+        let mut app = cat_app("side");
+        assert!(app.sidebar_shown(), "shown by default");
+        let rows = app.side_rows();
+        // ALL GAMES, FAVORITES, Bravo, RPG, Alpha, Bravo, UNCATEGORIZED, Charlie
+        assert_eq!(rows.len(), 8);
+        assert!(matches!(
+            &rows[0],
+            SideRow::Header {
+                shelf: Shelf::All,
+                collapsible: false,
+                count: 3
+            }
+        ));
+        assert!(matches!(
+            &rows[7],
+            SideRow::Game {
+                shelf: Shelf::Uncategorized,
+                index: 2
+            }
+        ));
+        // Left from the grid's first column enters the side menu
+        app.grid_cols = 3;
+        app.dispatch(Action::Left);
+        assert!(app.side_focus);
+        // moving onto RPG shows it in the grid
+        app.side_sel = 0;
+        for _ in 0..3 {
+            app.dispatch(Action::Down);
+        }
+        assert_eq!(app.shelf, Shelf::Cat("RPG".into()));
+        assert_eq!(app.visible().len(), 2);
+        // Enter on a header folds it, and it stays folded (saved)
+        app.dispatch(Action::Select);
+        assert!(app.shelf_collapsed(&Shelf::Cat("RPG".into())));
+        assert_eq!(app.side_rows().len(), 6);
+        assert!(app.settings.collapsed.contains(&"rpg".to_string()));
+        app.dispatch(Action::Select);
+        assert_eq!(app.side_rows().len(), 8, "Enter again opens it");
+        // a game row selects that game; Enter opens it
+        app.dispatch(Action::Down);
+        assert_eq!(app.selected_game().unwrap().name, "Alpha");
+        app.dispatch(Action::Select);
+        assert_eq!(app.screen, Screen::Details);
+        assert_eq!(app.detail_id, "g0");
+        // Right goes back to the grid; F3 hides the menu
+        app.screen = Screen::Library;
+        app.dispatch(Action::Right);
+        assert!(!app.side_focus);
+        app.dispatch(Action::Sidebar);
+        assert!(!app.settings.sidebar && !app.sidebar_shown());
+        app.dispatch(Action::Left);
+        assert!(!app.side_focus, "no side menu to enter when hidden");
+        // ] cycles categories like the 10-foot tabs
+        app.set_shelf(Shelf::All);
+        app.dispatch(Action::NextTab);
+        assert_eq!(app.shelf, Shelf::Cat("Favorites".into()));
+        app.dispatch(Action::PrevTab);
+        app.dispatch(Action::PrevTab);
+        assert_eq!(app.shelf, Shelf::Uncategorized);
+    }
+
+    #[test]
+    fn category_popup_picks_creates_renames_deletes() {
+        let mut app = cat_app("catpop");
+        app.open_form(Some("g2"));
+        app.form.focus = F_CATS;
+        app.dispatch(Action::Select);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::Categories { pick: Some(_), .. })
+        ));
+        // tick RPG (row 1)
+        app.dispatch(Action::Down);
+        app.dispatch(Action::Select);
+        // create "Indie" from the last row
+        app.dispatch(Action::End);
+        app.dispatch(Action::Select);
+        assert!(matches!(app.modal, Some(Modal::TextEdit { .. })));
+        for c in "Indie".chars() {
+            app.dispatch(Action::Char(c));
+        }
+        app.dispatch(Action::Select);
+        assert!(
+            matches!(app.modal, Some(Modal::Categories { .. })),
+            "back in the popup"
+        );
+        assert_eq!(app.library.categories, ["Favorites", "RPG", "Indie"]);
+        // move Indie up, then close: the form gets the ticked labels in the user's order
+        app.dispatch(Action::PrevTab);
+        assert_eq!(app.library.categories, ["Favorites", "Indie", "RPG"]);
+        app.dispatch(Action::Back);
+        assert!(app.modal.is_none());
+        assert_eq!(app.form.categories, ["Indie", "RPG"]);
+        // saving the form files the game
+        std::fs::write(app.paths.data.join("c.exe"), "MZ").unwrap();
+        app.form.path = app.paths.data.join("c.exe").display().to_string();
+        app.runners = vec![crate::runners::Runner {
+            name: "w".into(),
+            kind: RunnerKind::Wine,
+            path: "/usr/bin/wine".into(),
+            root: "/usr".into(),
+            base: None,
+            source: "test",
+            arch: None,
+        }];
+        app.form.runner = 0;
+        app.form_submit();
+        assert_eq!(app.library.get("g2").unwrap().categories, ["Indie", "RPG"]);
+        // manage from Options: rename RPG → Role-playing, then delete Favorites
+        app.open_categories(None);
+        app.dispatch(Action::End);
+        app.dispatch(Action::Up); // RPG
+        app.dispatch(Action::Edit);
+        app.dispatch(Action::ClearLine);
+        for c in "Role-playing".chars() {
+            app.dispatch(Action::Char(c));
+        }
+        app.dispatch(Action::Select);
+        assert!(app.library.get("g0").unwrap().categories == ["Role-playing"]);
+        app.dispatch(Action::Home);
+        app.dispatch(Action::Delete);
+        assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+        app.dispatch(Action::Left); // "Delete"
+        app.dispatch(Action::Select);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::Categories { pick: None, .. })
+        ));
+        assert_eq!(app.library.categories, ["Indie", "Role-playing"]);
+        assert_eq!(app.library.games.len(), 3, "games are kept");
+        app.dispatch(Action::Back);
+        assert!(matches!(app.modal, Some(Modal::Options)));
+    }
+
+    #[test]
+    fn tenfoot_tabs_and_clicks() {
+        use ratatui::backend::TestBackend;
+        let mut app = cat_app("tabs");
+        app.ui_mode = UiMode::TenFoot;
+        assert!(!app.sidebar_shown(), "no side menu in 10-foot mode");
+        let mut term = ratatui::Terminal::new(TestBackend::new(160, 45)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let tab = app
+            .hits
+            .iter()
+            .find(|(_, h)| *h == Hit::ShelfTab(2))
+            .map(|(r, _)| *r)
+            .expect("a tab per category");
+        app.dispatch(Action::Click(tab.x + 1, tab.y + 1));
+        assert_eq!(app.shelf, Shelf::Cat("RPG".into()));
+        app.dispatch(Action::NextTab);
+        assert_eq!(app.shelf, Shelf::Uncategorized);
+        assert_eq!(app.selected_game().unwrap().name, "Charlie");
+        // desktop: clicking a header opens/folds it, clicking a game twice opens it
+        app.ui_mode = UiMode::Desktop;
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let row = |app: &App, i: usize| {
+            app.hits
+                .iter()
+                .find(|(_, h)| *h == Hit::SideRow(i))
+                .map(|(r, _)| (r.x + 2, r.y))
+                .unwrap()
+        };
+        let (x, y) = row(&app, 1);
+        app.dispatch(Action::Click(x, y));
+        assert!(app.shelf_collapsed(&Shelf::Cat("Favorites".into())));
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let (x, y) = row(&app, 3); // RPG › Alpha (Favorites is folded)
+        app.dispatch(Action::Click(x, y));
+        assert_eq!(app.screen, Screen::Library);
+        app.dispatch(Action::Click(x, y));
+        assert_eq!(app.screen, Screen::Details);
+        assert_eq!(app.detail_id, "g0");
+        // the hide button
+        app.screen = Screen::Library;
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let r = app
+            .hits
+            .iter()
+            .find(|(_, h)| *h == Hit::SideToggle)
+            .unwrap()
+            .0;
+        app.dispatch(Action::Click(r.x, r.y));
+        assert!(!app.settings.sidebar);
     }
 
     #[test]

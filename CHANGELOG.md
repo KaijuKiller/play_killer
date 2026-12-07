@@ -2,6 +2,20 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0]
+
+- New look, shared with chat_killer and the Entropy desktop: a top bar with the program badge,
+  square borders, uppercase section headers, and a status bar with a key-hint line.
+- Themes are now entropy (default), emerald, cobalt, amber, amethyst and mono, with
+  hand-picked 256-colour fallbacks (`PLAY_KILLER_COLORS` overrides the detection). Crimson and
+  Ocean settings carry over as entropy and cobalt.
+- **Categories:** custom labels, several per game, set in the game form and managed in
+  Options › Categories… (create, rename, reorder, delete).
+- **Desktop side menu:** games listed by category beside the grid; every group can be folded
+  (all unfolded by default, folds are remembered). F3 / Ctrl+B or the top-bar button hides it.
+- **10-foot category tabs:** a tab row above the grid, switched with LB / RB.
+- New application icon, installed by the Arch package and `install.sh`.
+
 ## [0.5.1]
 
 - Fixed 32-bit Windows programs (most installers) failing on systems without 32-bit libraries

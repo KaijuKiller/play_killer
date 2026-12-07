@@ -5,6 +5,6 @@ GenericName=Game Launcher
 Comment=Terminal launcher for Windows games and apps via Wine / Proton
 Exec=play_killer
 Terminal=true
-Icon=applications-games
+Icon=play_killer
 Categories=Game;Utility;
 Keywords=wine;proton;games;launcher;

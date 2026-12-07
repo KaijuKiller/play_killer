@@ -92,6 +92,10 @@ pub struct Settings {
     pub ingame_remap: bool,
     /// Runner pre-selected when adding a game (path of the runner).
     pub default_runner: Option<PathBuf>,
+    /// Desktop UI: show the side menu (game list by category).
+    pub sidebar: bool,
+    /// Side-menu sections the user collapsed (category labels; everything is open by default).
+    pub collapsed: Vec<String>,
 }
 
 impl Default for Settings {
@@ -99,7 +103,7 @@ impl Default for Settings {
         Settings {
             default_ui_mode: UiMode::Desktop,
             display_style: DisplayStyle::Icons,
-            theme: "Crimson".into(),
+            theme: "entropy".into(),
             image_mode: ImageMode::Auto,
             proton_downloads: false,
             steamgriddb: false,
@@ -107,6 +111,8 @@ impl Default for Settings {
             controller: true,
             ingame_remap: true,
             default_runner: None,
+            sidebar: true,
+            collapsed: Vec::new(),
         }
     }
 }

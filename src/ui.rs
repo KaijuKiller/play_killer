@@ -7,7 +7,7 @@ use crate::downloads::{self, Job, Stage, SOURCES};
 use crate::images::Placement;
 use crate::library;
 use crate::sgdb::ImageKind;
-use crate::theme::{Theme, OPTIONS_RED};
+use crate::theme::{options_red, Theme};
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -38,7 +38,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(header_height(app)),
         Constraint::Min(3),
-        Constraint::Length(1),
+        Constraint::Length(2),
     ])
     .areas(area);
 
@@ -66,15 +66,44 @@ fn fill(f: &mut Frame, rect: Rect, style: Style) {
     rw(f, Block::new().style(style), rect);
 }
 
+/// A square-bordered panel with its title as a section header (chat_killer style).
 fn panel<'a>(t: &Theme, title: String) -> Block<'a> {
     Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(t.border))
         .title(Span::styled(
-            title,
-            Style::new().fg(t.accent).add_modifier(BOLD),
+            title.to_uppercase(),
+            Style::new().bg(t.dark).fg(t.white).add_modifier(BOLD),
         ))
         .style(Style::new().bg(t.bg).fg(t.fg))
+}
+
+/// A full-width section header row: bold label on the dark tint, an optional note on the right.
+fn section(f: &mut Frame, rect: Rect, label: &str, right: &str, style: Style, t: &Theme) {
+    fill(f, rect, style);
+    let rw_ = right.chars().count() as u16;
+    rw(
+        f,
+        Paragraph::new(Span::styled(
+            truncate(label, rect.width.saturating_sub(rw_ + 2) as usize),
+            style.add_modifier(BOLD),
+        )),
+        Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(1), 1),
+    );
+    if rw_ > 0 && rw_ + 3 < rect.width {
+        rw(
+            f,
+            Paragraph::new(Span::styled(
+                right.to_string(),
+                style.fg(if style.bg == Some(t.dark) {
+                    t.dim
+                } else {
+                    t.accent_fg
+                }),
+            )),
+            Rect::new(rect.right() - rw_ - 1, rect.y, rw_, 1),
+        );
+    }
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -265,55 +294,104 @@ fn top_label(app: &App, h: Hit) -> String {
 fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     let ten = app.tenfoot();
-    rw(f, Block::new().style(Style::new().bg(t.surface)), area);
+    rw(f, Block::new().style(Style::new().bg(t.dark)), area);
     let mid_y = area.y + area.height / 2;
-    let mut x = area.x + 1;
+    let mut x = area.x;
 
+    // program badge, as in chat_killer
+    let badge = if ten {
+        "  play_killer  "
+    } else {
+        " play_killer "
+    };
+    let bw = badge.chars().count() as u16;
+    let badge_style = Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD);
+    fill(f, Rect::new(x, area.y, bw, area.height), badge_style);
+    rw(
+        f,
+        Paragraph::new(Span::styled(badge, badge_style)),
+        Rect::new(x, mid_y, bw, 1),
+    );
+    x += bw;
+
+    if app.screen == Screen::Library && !ten {
+        // show / hide the side menu
+        let label = if app.settings.sidebar {
+            " ◂ "
+        } else {
+            " ☰ "
+        };
+        let r = Rect::new(x, area.y, 3, area.height);
+        rw(
+            f,
+            Paragraph::new(Span::styled(label, Style::new().bg(t.mid).fg(t.white))),
+            r,
+        );
+        app.hits.push((r, Hit::SideToggle));
+        x += 3;
+    }
     if app.screen != Screen::Library {
         let label = if ten { "  ◀ BACK  " } else { " ◀ Back " };
-        let w = label.chars().count() as u16 + if ten { 2 } else { 0 };
+        let w = label.chars().count() as u16;
         let r = Rect::new(x, area.y, w, area.height);
-        if ten {
-            button_block(
-                f,
-                r,
-                label.trim(),
-                Style::new().bg(t.surface).fg(t.fg),
-                false,
-                &t,
-            );
-        } else {
-            rw(
-                f,
-                Paragraph::new(Span::styled(label, Style::new().bg(t.select_bg).fg(t.fg))),
-                r,
-            );
-        }
+        let st = Style::new().bg(t.mid).fg(t.white).add_modifier(BOLD);
+        fill(f, r, st);
+        rw(
+            f,
+            Paragraph::new(Span::styled(label, st)),
+            Rect::new(x, mid_y, w, 1),
+        );
         app.hits.push((r, Hit::Back));
-        x += w + 2;
+        x += w;
     }
 
-    let title: Vec<Span> = if ten {
-        vec![
-            Span::styled("P L A Y", Style::new().fg(t.accent).add_modifier(BOLD)),
-            Span::styled(" _ K I L L E R", Style::new().fg(t.fg).add_modifier(BOLD)),
-        ]
-    } else {
-        vec![
-            Span::styled("PLAY", Style::new().fg(t.accent).add_modifier(BOLD)),
-            Span::styled("_KILLER", Style::new().fg(t.fg).add_modifier(BOLD)),
-        ]
+    // where you are, then a dim note
+    let (ctx, note): (String, String) = match app.screen {
+        Screen::Library => {
+            let n = app.visible().len();
+            (
+                app.shelf.label(),
+                if app.filter.is_empty() {
+                    format!("{} game{}", n, if n == 1 { "" } else { "s" })
+                } else {
+                    format!("{} match \"{}\"", n, app.filter)
+                },
+            )
+        }
+        Screen::Details => (
+            "Game".into(),
+            app.detail_game()
+                .map(|g| g.name.clone())
+                .unwrap_or_default(),
+        ),
+        Screen::Form => (
+            if app.form.editing.is_some() {
+                "Edit game".into()
+            } else {
+                "Add game".into()
+            },
+            String::new(),
+        ),
+        Screen::Proton => ("Wine & Proton".into(), String::new()),
+        Screen::Covers => ("Customize cover".into(), String::new()),
+        Screen::Controls => ("Options › Controls".into(), String::new()),
     };
-    let sub = match app.screen {
-        Screen::Library => "",
-        Screen::Details => "  ›  Game",
-        Screen::Form => "  ›  Add / Edit",
-        Screen::Proton => "  ›  Wine & Proton",
-        Screen::Covers => "  ›  Customize Cover",
-        Screen::Controls => "  ›  Options  ›  Controls",
-    };
-    let mut spans = title;
-    spans.push(Span::styled(sub, Style::new().fg(t.dim)));
+    let mut spans = vec![
+        Span::styled(
+            format!(" {} ", ctx),
+            Style::new().fg(t.white).add_modifier(BOLD),
+        ),
+        Span::styled("│", Style::new().fg(t.accent)),
+    ];
+    if !note.is_empty() {
+        spans.push(Span::styled(format!(" {}", note), Style::new().fg(t.dim)));
+    }
+    if !app.running.is_empty() {
+        spans.push(Span::styled(
+            format!("  ● {} running", app.running.len()),
+            Style::new().fg(t.bright),
+        ));
+    }
     let title_line = Line::from(spans);
     let tw = title_line.width() as u16;
     rw(
@@ -330,24 +408,23 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|l| Span::raw(l.as_str()).width() as u16 + extra + 1)
         .sum();
-    let mut bx = area.right().saturating_sub(total + 1).max(x + tw + 1);
+    let mut bx = area.right().saturating_sub(total).max(x + tw + 1);
     for (i, (h, label)) in btns.iter().zip(labels).enumerate() {
         let focused =
             app.screen == Screen::Library && app.top_focus == Some(i) && app.modal.is_none();
         let base = match h {
             Hit::TopOptions => Style::new()
-                .bg(OPTIONS_RED)
+                .bg(options_red())
                 .fg(Color::White)
                 .add_modifier(BOLD),
-            Hit::TopProton => Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD),
-            Hit::TopSearch if app.searching => Style::new().bg(t.select_bg).fg(t.fg),
-            _ => Style::new().bg(t.bg).fg(t.fg),
+            Hit::TopSearch if app.searching => Style::new().bg(t.mid).fg(t.white),
+            _ => Style::new().bg(t.dark).fg(t.fg),
         };
         let style = if focused {
             if *h == Hit::TopOptions {
                 Style::new()
                     .bg(Color::White)
-                    .fg(OPTIONS_RED)
+                    .fg(options_red())
                     .add_modifier(BOLD)
             } else {
                 Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
@@ -370,22 +447,67 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+/// Status bar (chat_killer's `[a] [b] [c]` line on the dark tint) and the key-hint line.
 fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    rw(f, Block::new().style(Style::new().bg(t.surface)), area);
-    if let Some((msg, _, err)) = &app.toast {
-        let st = if *err {
-            Style::new().fg(t.danger).add_modifier(BOLD)
-        } else {
-            Style::new().fg(t.accent).add_modifier(BOLD)
-        };
-        rw(
-            f,
-            Paragraph::new(Span::styled(format!(" {}", msg), st)),
-            area,
+    let [status, hint_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    rw(f, Block::new().style(Style::new().bg(t.dark)), status);
+    rw(f, Block::new().style(Style::new().bg(t.bg)), hint_area);
+    let br = |v: &mut Vec<Span<'static>>, inner: Vec<Span<'static>>| {
+        v.push(Span::styled("[", Style::new().fg(t.accent)));
+        v.extend(inner);
+        v.push(Span::styled("] ", Style::new().fg(t.accent)));
+    };
+    let mut st: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let games = app.library.games.len();
+    br(
+        &mut st,
+        vec![Span::styled(
+            format!("{} game{}", games, if games == 1 { "" } else { "s" }),
+            Style::new().fg(t.fg),
+        )],
+    );
+    if app.screen == Screen::Library {
+        let vis = app.visible().len();
+        br(
+            &mut st,
+            vec![
+                Span::styled(
+                    app.shelf.label(),
+                    Style::new().fg(t.white).add_modifier(BOLD),
+                ),
+                Span::styled(
+                    format!(" {}/{}", (app.sel + 1).min(vis), vis),
+                    Style::new().fg(t.dim),
+                ),
+            ],
         );
-        return;
     }
+    if !app.running.is_empty() {
+        br(
+            &mut st,
+            vec![Span::styled(
+                format!("● {} running", app.running.len()),
+                Style::new().fg(t.ok),
+            )],
+        );
+    }
+    if let Some((msg, _, err)) = &app.toast {
+        br(
+            &mut st,
+            vec![Span::styled(
+                msg.clone(),
+                if *err {
+                    Style::new().fg(t.bright).add_modifier(BOLD)
+                } else {
+                    Style::new().fg(t.white)
+                },
+            )],
+        );
+    }
+    rw(f, Paragraph::new(Line::from(st)), status);
+    let area = hint_area;
     let ten = app.tenfoot();
     let hints: Vec<(&str, &str)> = match (&app.modal, app.screen) {
         (Some(Modal::Options), _) => {
@@ -424,9 +546,33 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("X/Del", "Delete"),
             ("Esc", "Cancel"),
         ],
+        (Some(Modal::Categories { pick: Some(_), .. }), _) => vec![
+            ("Enter", "Tick"),
+            ("E", "Rename"),
+            ("X", "Delete"),
+            ("[ ]", "Move"),
+            ("Esc", "Done"),
+        ],
+        (Some(Modal::Categories { .. }), _) => vec![
+            ("Enter/E", "Rename"),
+            ("X", "Delete"),
+            ("[ ]", "Move"),
+            ("Esc", "Back"),
+        ],
         (Some(_), _) => vec![("←→", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")],
+        (None, Screen::Library) if !ten && app.side_focus && app.sidebar_shown() => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Open / fold"),
+            ("←", "Fold"),
+            ("→", "Grid"),
+            ("[ ]", "Category"),
+            ("F3", "Hide menu"),
+            ("O", "Options"),
+            ("Q", "Quit"),
+        ],
         (None, Screen::Library) if ten => vec![
             ("(A)", "Open"),
+            ("(LB)/(RB)", "Category"),
             ("(X)", "Edit"),
             ("(Y)", "Proton"),
             ("(Start)", "Options"),
@@ -438,6 +584,8 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("A", "Add"),
             ("/", "Search"),
             ("E", "Edit"),
+            ("[ ]", "Category"),
+            ("F3", "Side menu"),
             ("O", "Options"),
             ("P", "Proton"),
             ("F2", "10-foot UI"),
@@ -525,20 +673,27 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("Esc", "Back"),
         ],
     };
-    let mut spans = vec![Span::raw(" ")];
-    for (k, d) in hints {
-        spans.push(Span::styled(
-            k,
-            Style::new().fg(t.accent).add_modifier(BOLD),
-        ));
-        spans.push(Span::styled(format!(" {}   ", d), Style::new().fg(t.dim)));
-    }
-    let running = app.running.len();
-    if running > 0 {
-        spans.push(Span::styled(
-            format!("● {} running", running),
-            Style::new().fg(t.ok),
-        ));
+    let place = match (&app.modal, app.screen) {
+        (Some(Modal::Options), _) => "options",
+        (Some(_), _) => "dialog",
+        (None, Screen::Library) if app.side_focus && app.sidebar_shown() => "side menu",
+        (None, Screen::Library) => "library",
+        (None, Screen::Details) => "game",
+        (None, Screen::Form) => "edit",
+        (None, Screen::Proton) => "proton",
+        (None, Screen::Covers) => "cover",
+        (None, Screen::Controls) => "controls",
+    };
+    let mut spans = vec![Span::styled(
+        format!("[{}] ", place),
+        Style::new().fg(t.accent),
+    )];
+    for (n, (k, d)) in hints.into_iter().enumerate() {
+        if n > 0 {
+            spans.push(Span::styled(" · ", Style::new().fg(t.line)));
+        }
+        spans.push(Span::styled(k, Style::new().fg(t.fg)));
+        spans.push(Span::styled(format!(" {}", d), Style::new().fg(t.dim)));
     }
     rw(f, Paragraph::new(Line::from(spans)), area);
 }
@@ -556,33 +711,212 @@ fn tile_size(app: &App) -> (u16, u16) {
 
 fn draw_library(f: &mut Frame, app: &mut App, body: Rect) {
     let t = app.theme;
+    let ten = app.tenfoot();
     let vis = app.visible();
-    let title = if app.filter.is_empty() {
-        format!(" Library · {} ", vis.len())
-    } else {
-        format!(
-            " Library · {} of {} match \"{}\" ",
-            vis.len(),
-            app.library.games.len(),
-            app.filter
-        )
-    };
-    let block = panel(&t, title);
-    let inner = block.inner(body);
-    rw(f, block, body);
-
     let jobs: Vec<Job> = app
         .jobs
         .iter()
         .filter_map(|j| j.lock().ok().map(|g| g.clone()))
         .collect();
+    let mut area = body;
+
+    if app.sidebar_shown() && area.width >= 60 {
+        let sw = (area.width / 5).clamp(26, 36);
+        let [side, div, rest] = Layout::horizontal([
+            Constraint::Length(sw),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        draw_sidebar(f, app, side);
+        let line: Vec<Line> = (0..div.height)
+            .map(|_| Line::from(Span::styled("│", Style::new().fg(t.mid))))
+            .collect();
+        rw(f, Paragraph::new(line), div);
+        area = rest;
+    } else if app.sidebar_shown() {
+        app.side_focus = false;
+    }
+
+    let shelves = app.shelves();
+    if ten && shelves.len() > 1 {
+        let [tab_area, rest] =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(area);
+        draw_shelf_tabs(f, app, tab_area, &shelves);
+        area = rest;
+    } else if !ten {
+        let [head, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+        let label = app.shelf.label().to_uppercase();
+        let right = if app.filter.is_empty() {
+            format!("{}", vis.len())
+        } else {
+            format!("{} match \"{}\"", vis.len(), app.filter)
+        };
+        section(
+            f,
+            head,
+            &label,
+            &right,
+            Style::new().bg(t.dark).fg(t.white),
+            &t,
+        );
+        area = rest;
+    }
+
     let prog_h = progress_height(app, &jobs);
     let [grid_area, prog_area] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(prog_h)]).areas(inner);
-    draw_grid(f, app, grid_area, &vis);
+        Layout::vertical([Constraint::Min(1), Constraint::Length(prog_h)]).areas(area);
+    draw_grid(
+        f,
+        app,
+        grid_area.inner(Margin {
+            horizontal: 1,
+            vertical: 0,
+        }),
+        &vis,
+    );
     if prog_h > 0 {
         draw_progress(f, app, prog_area, &jobs);
     }
+}
+
+/// The desktop side menu: games listed under collapsible category sections.
+fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    fill(f, area, Style::new().bg(t.bg));
+    let rows = app.side_rows();
+    let h = area.height as usize;
+    if rows.is_empty() || h == 0 {
+        return;
+    }
+    app.side_sel = app.side_sel.min(rows.len() - 1);
+    // keep the highlighted row (or, without focus, the grid's game) on screen
+    let anchor = if app.side_focus {
+        Some(app.side_sel)
+    } else {
+        let id = app.selected_game().map(|g| g.id.clone());
+        rows.iter().position(|r| match (r, &id) {
+            (SideRow::Game { shelf, index }, Some(id)) => {
+                *shelf == app.shelf && app.library.games[*index].id == *id
+            }
+            _ => false,
+        })
+    };
+    if let Some(a) = anchor {
+        if a < app.side_scroll {
+            app.side_scroll = a;
+        } else if a >= app.side_scroll + h {
+            app.side_scroll = a + 1 - h;
+        }
+    }
+    app.side_scroll = app.side_scroll.min(rows.len().saturating_sub(h));
+    let sel_id = app.selected_game().map(|g| g.id.clone());
+    let active = app.screen == Screen::Library && app.modal.is_none() && app.top_focus.is_none();
+    let w = area.width as usize;
+    for (k, row) in rows.iter().enumerate().skip(app.side_scroll).take(h) {
+        let r = Rect::new(area.x, area.y + (k - app.side_scroll) as u16, area.width, 1);
+        let focused = active && app.side_focus && k == app.side_sel;
+        match row {
+            SideRow::Header {
+                shelf,
+                count,
+                collapsible,
+            } => {
+                let current = *shelf == app.shelf;
+                let marker = match (collapsible, app.shelf_collapsed(shelf)) {
+                    (false, _) => "",
+                    (true, true) => "▸ ",
+                    (true, false) => "▾ ",
+                };
+                let style = if focused {
+                    Style::new().bg(t.accent).fg(t.accent_fg)
+                } else if current {
+                    Style::new().bg(t.dark).fg(t.bright)
+                } else {
+                    Style::new().bg(t.dark).fg(t.white)
+                };
+                section(
+                    f,
+                    r,
+                    &format!("{}{}", marker, shelf.label().to_uppercase()),
+                    &count.to_string(),
+                    style,
+                    &t,
+                );
+            }
+            SideRow::Game { shelf, index } => {
+                let g = &app.library.games[*index];
+                let picked = *shelf == app.shelf && sel_id.as_deref() == Some(g.id.as_str());
+                let running = app.running.contains_key(&g.id);
+                let bg = if focused { t.dark } else { t.bg };
+                let name_style = if focused {
+                    Style::new().fg(t.bright).add_modifier(BOLD)
+                } else if picked {
+                    Style::new().fg(t.bright)
+                } else {
+                    Style::new().fg(t.fg)
+                };
+                let line = Line::from(vec![
+                    Span::styled(
+                        if running { " ● " } else { "   " },
+                        Style::new().fg(t.bright),
+                    ),
+                    Span::styled(truncate(&g.name, w.saturating_sub(4)), name_style),
+                ]);
+                rw(f, Paragraph::new(line).style(Style::new().bg(bg)), r);
+            }
+        }
+        app.hits.push((r, Hit::SideRow(k)));
+    }
+}
+
+/// 10-foot UI: "All games" plus one tab per category; LB/RB switch.
+fn draw_shelf_tabs(f: &mut Frame, app: &mut App, area: Rect, shelves: &[Shelf]) {
+    let t = app.theme;
+    fill(f, area, Style::new().bg(t.bg));
+    let mut x = area.x + 1;
+    let hint = Span::styled(" (LB) ◀ ", Style::new().fg(t.dim));
+    let hw = hint.width() as u16;
+    rw(f, Paragraph::new(hint), Rect::new(x, area.y + 1, hw, 1));
+    x += hw;
+    // scroll the tab row so the active tab is visible
+    let labels: Vec<String> = shelves
+        .iter()
+        .map(|s| format!("{}  {}", s.label().to_uppercase(), app.shelf_games(s).len()))
+        .collect();
+    let active = shelves.iter().position(|s| *s == app.shelf).unwrap_or(0);
+    let widths: Vec<u16> = labels
+        .iter()
+        .map(|l| l.chars().count() as u16 + 6)
+        .collect();
+    let room = area.right().saturating_sub(x + 9);
+    let mut first = 0;
+    while first < active && widths[first..=active].iter().map(|w| w + 1).sum::<u16>() > room {
+        first += 1;
+    }
+    for (i, l) in labels.iter().enumerate().skip(first) {
+        let w = widths[i];
+        if x + w > area.right().saturating_sub(9) {
+            break;
+        }
+        let r = Rect::new(x, area.y, w, area.height);
+        let st = if i == active {
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+        } else {
+            Style::new().bg(t.dark).fg(t.white)
+        };
+        button_block(f, r, l, st, i == active, &t);
+        app.hits.push((r, Hit::ShelfTab(i)));
+        x += w + 1;
+    }
+    let hint = Span::styled(" ▶ (RB) ", Style::new().fg(t.dim));
+    let hw = hint.width() as u16;
+    rw(
+        f,
+        Paragraph::new(hint),
+        Rect::new(area.right().saturating_sub(hw + 1), area.y + 1, hw, 1),
+    );
 }
 
 fn progress_height(app: &App, jobs: &[Job]) -> u16 {
@@ -827,9 +1161,9 @@ fn draw_tile(f: &mut Frame, app: &mut App, rect: Rect, gi: usize, selected: bool
             Style::new().fg(t.accent).add_modifier(BOLD),
         )
     } else {
-        (BorderType::Rounded, Style::new().fg(t.border))
+        (BorderType::Plain, Style::new().fg(t.border))
     };
-    let bg = if selected { t.select_bg } else { t.surface };
+    let bg = if selected { t.select_bg } else { t.bg };
     let block = Block::bordered()
         .border_type(bt)
         .border_style(bs)
@@ -985,6 +1319,14 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
                     .unwrap_or_else(|| "never".into()),
             ),
         ]),
+        Line::from(vec![
+            label("Categories"),
+            value(if g.categories.is_empty() {
+                "none (E to add)".into()
+            } else {
+                g.categories.join(", ")
+            }),
+        ]),
     ];
     if !ten {
         let pw = (text_area.width as usize).saturating_sub(14);
@@ -1037,19 +1379,19 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
             ),
             Hit::Uninstall => (
                 "✖  Uninstall",
-                Style::new().bg(t.surface).fg(t.danger).add_modifier(BOLD),
+                Style::new().bg(t.bg).fg(t.danger).add_modifier(BOLD),
             ),
             Hit::Cover => (
                 "✎  Customize Cover",
-                Style::new().bg(t.surface).fg(t.fg).add_modifier(BOLD),
+                Style::new().bg(t.bg).fg(t.fg).add_modifier(BOLD),
             ),
             Hit::Profile => (
                 "◈  Controller profile",
-                Style::new().bg(t.surface).fg(t.fg).add_modifier(BOLD),
+                Style::new().bg(t.bg).fg(t.fg).add_modifier(BOLD),
             ),
             Hit::ViewLog => (
                 "▤  View last log",
-                Style::new().bg(t.surface).fg(t.dim).add_modifier(BOLD),
+                Style::new().bg(t.bg).fg(t.dim).add_modifier(BOLD),
             ),
             _ => ("", Style::new()),
         };
@@ -1163,6 +1505,11 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
                 form.icon.clone(),
                 "optional .png/.jpg/.ico — Enter to browse",
             ),
+            F_CATS => (
+                "Categories",
+                form.categories.join(", "),
+                "none — press Enter to choose or create",
+            ),
             _ => ("", String::new(), ""),
         };
         let row = Rect::new(inner.x, y, inner.width, rh);
@@ -1215,7 +1562,7 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
                 .border_type(if focused {
                     BorderType::Thick
                 } else {
-                    BorderType::Rounded
+                    BorderType::Plain
                 })
                 .border_style(Style::new().fg(if focused { t.accent } else { t.border }))
                 .style(box_style);
@@ -1302,7 +1649,7 @@ fn tabs(f: &mut Frame, app: &mut App, area: Rect, labels: &[String], active: usi
         let st = if i == active {
             Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
         } else {
-            Style::new().bg(t.surface).fg(t.fg)
+            Style::new().bg(t.dark).fg(t.white)
         };
         if ten {
             button_block(f, r, l, st, i == active, &t);
@@ -2171,7 +2518,7 @@ fn draw_controls_side(f: &mut Frame, app: &mut App, area: Rect) {
 
     // --- live controller view
     let b = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(t.border))
         .title(Span::styled(
             " Controller · live input ",
@@ -2262,7 +2609,7 @@ fn draw_controls_side(f: &mut Frame, app: &mut App, area: Rect) {
                 _ => " right pad ",
             };
             let blk = Block::bordered()
-                .border_type(BorderType::Rounded)
+                .border_type(BorderType::Plain)
                 .border_style(Style::new().fg(if active { t.accent } else { t.border }))
                 .title(Span::styled(title, Style::new().fg(t.dim)));
             let pin = blk.inner(pr);
@@ -2294,7 +2641,7 @@ fn draw_controls_side(f: &mut Frame, app: &mut App, area: Rect) {
     // --- tuning
     let focused_zone = matches!(app.ctl_focus, CtlFocus::Tune(_));
     let b = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(if focused_zone { t.accent } else { t.border }))
         .title(Span::styled(
             " Sticks · triggers · touchpad ",
@@ -2341,7 +2688,7 @@ fn draw_controls_side(f: &mut Frame, app: &mut App, area: Rect) {
 
     // --- rear button guide
     let b = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(t.border))
         .title(Span::styled(
             " Rear buttons (SDL) ",
@@ -2618,7 +2965,7 @@ fn draw_ingame(f: &mut Frame, app: &mut App, area: Rect) {
 fn draw_ingame_preview(f: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     let b = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(t.border))
         .title(Span::styled(
             " Output preview ",
@@ -2797,6 +3144,12 @@ pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
         Modal::PresetPick { entries, .. } => {
             centered(area, 56, entries.len() as u16 * if ten { 2 } else { 1 } + 5)
         }
+        Modal::Categories { .. } => centered(
+            area,
+            60,
+            ((app.library.categories.len() as u16 + 1) * if ten { 2 } else { 1 } + 7)
+                .min(area.height.saturating_sub(4)),
+        ),
     }
 }
 
@@ -2837,6 +3190,24 @@ fn opt_value(app: &App, row: OptRow) -> (String, String) {
         OptRow::Display => (
             "Library display".into(),
             app.settings.display_style.label().into(),
+        ),
+        OptRow::Sidebar => (
+            "Side menu (desktop)".into(),
+            format!(
+                "{} · F3",
+                if app.settings.sidebar {
+                    "Shown"
+                } else {
+                    "Hidden"
+                }
+            ),
+        ),
+        OptRow::Categories => (
+            "Categories…".into(),
+            match app.library.categories.len() {
+                0 => "none yet · create / rename / reorder".into(),
+                n => format!("{} · rename / delete / reorder", n),
+            },
         ),
         OptRow::Theme => ("Color theme".into(), app.theme.name.into()),
         OptRow::Images => (
@@ -2907,11 +3278,11 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
         Modal::Options => {
             let block = Block::bordered()
                 .border_type(BorderType::Thick)
-                .border_style(Style::new().fg(OPTIONS_RED))
+                .border_style(Style::new().fg(options_red()))
                 .title(Span::styled(
                     " ⚙ Options ",
                     Style::new()
-                        .bg(OPTIONS_RED)
+                        .bg(options_red())
                         .fg(Color::White)
                         .add_modifier(BOLD),
                 ))
@@ -3027,6 +3398,10 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 }
                 ConfirmKind::RemoveRunner(a) => (" Delete runner ".to_string(), format!("Delete {} from disk?", a)),
                 ConfirmKind::DeletePreset(n) => (" Delete preset ".to_string(), format!("Delete the control preset \"{}\"?", n)),
+                ConfirmKind::DeleteCategory { name, .. } => (
+                    " Delete category ".to_string(),
+                    format!("Delete the category \"{}\"? Its games stay in your library.", name),
+                ),
                 ConfirmKind::DownloadForeign(a) => (
                     " Different CPU ".to_string(),
                     format!(
@@ -3268,6 +3643,65 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 warn,
             );
         }
+        Modal::Categories { pick, sel } => {
+            let title = if pick.is_some() {
+                " Categories for this game "
+            } else {
+                " Categories "
+            };
+            let block = panel(&t, title.into()).style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            f.render_widget(block, rect);
+            let [list_area, _, help] = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(2),
+            ])
+            .areas(inner);
+            let mut items: Vec<Line<'static>> = app
+                .library
+                .categories
+                .iter()
+                .map(|c| {
+                    let n = app.library.in_category(c).len();
+                    let mut spans = Vec::new();
+                    if let Some(p) = &pick {
+                        let on = p.iter().any(|x| x.eq_ignore_ascii_case(c));
+                        spans.push(Span::styled(
+                            if on { "[x] " } else { "[ ] " },
+                            Style::new().fg(if on { t.accent } else { t.dim }),
+                        ));
+                    }
+                    spans.push(Span::raw(c.clone()));
+                    spans.push(Span::styled(
+                        format!("  {} game{}", n, if n == 1 { "" } else { "s" }),
+                        Style::new().fg(t.dim),
+                    ));
+                    Line::from(spans)
+                })
+                .collect();
+            items.push(Line::from(Span::styled(
+                "+ New category…",
+                Style::new().fg(t.accent).add_modifier(BOLD),
+            )));
+            draw_list(f, app, list_area, &items, sel, true);
+            let ten = app.tenfoot();
+            let hint = match (pick.is_some(), ten) {
+                (true, false) => "Enter/Space tick · E rename · X delete · [ ] move · Esc done",
+                (false, false) => "Enter/E rename · X delete · [ ] move up/down · Esc back",
+                (true, true) => "(A) tick · (Y) rename · (LB)/(RB) move · (B) done",
+                (false, true) => "(A)/(Y) rename · (LB)/(RB) move · (B) back",
+            };
+            rw(
+                f,
+                Paragraph::new(Span::styled(hint, Style::new().fg(t.dim)))
+                    .wrap(Wrap { trim: true }),
+                help,
+            );
+        }
         Modal::PresetPick { entries, sel } => {
             let block =
                 panel(&t, " Control presets ".into()).style(Style::new().bg(t.surface).fg(t.fg));
@@ -3417,7 +3851,6 @@ fn wrapped_lines(text: &str, width: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::THEMES;
 
     #[test]
     fn controls_screen_shows_both_trackpads() {
@@ -3470,10 +3903,171 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The screen as HTML (one coloured span per run of equal cells), for README screenshots.
+    pub(crate) fn screen_html(app: &mut App, w: u16, h: u16) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let css = |c: Color, dflt: &str| match c {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Color::White => "#ffffff".into(),
+            Color::Black => "#000000".into(),
+            _ => dflt.into(),
+        };
+        let esc = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        let style_of = |c: &ratatui::buffer::Cell| {
+            let (mut fg, mut bg) = (css(c.fg, "#d8d0d0"), css(c.bg, "#0b0a0a"));
+            if c.modifier.contains(Modifier::REVERSED) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            (fg, bg, c.modifier.contains(BOLD))
+        };
+        let mut out = String::from("<pre class=\"term\">");
+        for y in 0..buf.area.height {
+            let mut x = 0;
+            while x < buf.area.width {
+                let st = style_of(&buf[(x, y)]);
+                let mut text = String::new();
+                while x < buf.area.width && style_of(&buf[(x, y)]) == st {
+                    let sym = buf[(x, y)].symbol();
+                    text.push_str(if sym.is_empty() { " " } else { sym });
+                    x += 1;
+                }
+                out.push_str(&format!(
+                    "<span style=\"color:{};background:{}{}\">{}</span>",
+                    st.0,
+                    st.1,
+                    if st.2 { ";font-weight:700" } else { "" },
+                    esc(&text)
+                ));
+            }
+            out.push('\n');
+        }
+        out.push_str("</pre>");
+        out
+    }
+
+    pub(crate) fn page(title: &str, body: &str) -> String {
+        format!(
+            "<!doctype html><meta charset=\"utf-8\"><title>{title}</title><style>\
+             html,body{{margin:0;background:#000}}\
+             .term{{margin:0;padding:10px 12px;font:15px/1.3 'JetBrains Mono','DejaVu Sans Mono',monospace;font-variant-ligatures:none;color:#d8d0d0;background:#0b0a0a;display:inline-block}}\
+             .grid{{display:grid;grid-template-columns:repeat(3,auto);gap:14px;padding:14px;background:#111;width:max-content}}\
+             .grid .term{{font-size:12px;padding:6px 8px}}\
+             .label{{font:600 13px 'DejaVu Sans',sans-serif;color:#bbb;margin:0 0 5px 2px}}\
+             </style>{body}"
+        )
+    }
+
+    /// An App with a small example library (ASCII pictures, no real runners).
+    pub(crate) fn demo_app(tag: &str) -> App {
+        let root = std::env::temp_dir().join(format!("pk-shot-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::env::set_var("PLAY_KILLER_HOME", &root);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(crate::config::Paths::new().unwrap(), tx);
+        app.images = crate::images::Images::new(crate::config::ImageMode::Ascii, root.clone());
+        app.controls = crate::controls::Controls::default();
+        let games: [(&str, &[&str]); 9] = [
+            ("Ashen Frontier", &["RPG", "Favorites"]),
+            ("Bit Racer 98", &["Racing"]),
+            ("Cinder Keep", &["RPG"]),
+            ("Deep Signal", &["Favorites"]),
+            ("Ember Tactics", &["Strategy"]),
+            ("Hollow Lanterns", &["RPG"]),
+            ("Neon Drift", &["Racing", "Favorites"]),
+            ("Old Office Suite", &[]),
+            ("Starfall Command", &["Strategy"]),
+        ];
+        for (i, (name, cats)) in games.iter().enumerate() {
+            app.library.games.push(crate::library::Game {
+                id: format!("g{i}"),
+                name: name.to_string(),
+                playtime_secs: 3600 * (i as u64 * 7 % 23),
+                categories: cats.iter().map(|c| c.to_string()).collect(),
+                ..Default::default()
+            });
+        }
+        app.library.categories = ["Favorites", "RPG", "Racing", "Strategy"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        app
+    }
+
+    #[test]
+    #[ignore]
+    fn readme_screens() {
+        let Ok(dir) = std::env::var("PK_SCREEN_DIR") else {
+            return;
+        };
+        let mut app = demo_app("readme");
+        std::fs::write(
+            format!("{dir}/desktop.html"),
+            page("desktop", &screen_html(&mut app, 150, 40)),
+        )
+        .unwrap();
+        app.ui_mode = crate::config::UiMode::TenFoot;
+        std::fs::write(
+            format!("{dir}/tenfoot.html"),
+            page("tenfoot", &screen_html(&mut app, 150, 40)),
+        )
+        .unwrap();
+        app.ui_mode = crate::config::UiMode::Desktop;
+        // side menu focused on RPG, with Racing folded
+        app.settings.collapsed = vec!["racing".into()];
+        app.side_focus = true;
+        app.side_sel = 6;
+        app.dispatch(Action::Up);
+        let shot = |app: &mut App, name: &str, w: u16, h: u16| {
+            std::fs::write(
+                format!("{dir}/{name}.html"),
+                page(name, &screen_html(app, w, h)),
+            )
+            .unwrap();
+        };
+        shot(&mut app, "sidebar", 150, 40);
+        app.side_focus = false;
+        app.modal = Some(Modal::Options);
+        shot(&mut app, "options", 150, 40);
+        app.modal = None;
+        app.open_form(Some("g0"));
+        shot(&mut app, "form", 150, 40);
+        app.open_categories(Some(vec!["RPG".into(), "Favorites".into()]));
+        shot(&mut app, "categories", 150, 40);
+        app.modal = None;
+        app.screen = Screen::Library;
+        app.settings.collapsed.clear();
+        // every theme, same screen, smaller
+        let mut grid = String::from("<div class=\"grid\">");
+        for t in crate::theme::all() {
+            app.theme = *t;
+            grid.push_str(&format!(
+                "<div><div class=\"label\">{}</div>{}</div>",
+                t.name,
+                screen_html(&mut app, 100, 24)
+            ));
+        }
+        grid.push_str("</div>");
+        app.theme = crate::theme::all()[0];
+        std::fs::write(format!("{dir}/themes.html"), page("themes", &grid)).unwrap();
+        app.sel = 0;
+        app.open_details();
+        std::fs::write(
+            format!("{dir}/details.html"),
+            page("details", &screen_html(&mut app, 150, 40)),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn placeholder_sizes() {
         for (w, h) in [(8, 4), (18, 9), (20, 13), (30, 22), (3, 1)] {
-            let art = placeholder_art("Some Game Title", w, h, &THEMES[0], true);
+            let art = placeholder_art("Some Game Title", w, h, &crate::theme::all()[0], true);
             assert!(art.len() <= h as usize);
             for l in art {
                 assert!(l.width() <= w as usize, "{}x{}", w, h);

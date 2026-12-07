@@ -41,11 +41,12 @@ pub enum Bind {
     Home,
     End,
     ToggleUi,
+    Sidebar,
     Quit,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 23] = [
+    pub const ALL: [Bind; 24] = [
         Bind::Up,
         Bind::Down,
         Bind::Left,
@@ -68,6 +69,7 @@ impl Bind {
         Bind::Home,
         Bind::End,
         Bind::ToggleUi,
+        Bind::Sidebar,
         Bind::Quit,
     ];
 
@@ -95,6 +97,7 @@ impl Bind {
             Bind::Home => "First item",
             Bind::End => "Last item",
             Bind::ToggleUi => "Desktop/10-ft",
+            Bind::Sidebar => "Side menu",
             Bind::Quit => "Quit",
         }
     }
@@ -109,7 +112,7 @@ impl Bind {
             | Bind::PageDown
             | Bind::Home
             | Bind::End => "Scroll",
-            Bind::ToggleUi | Bind::Quit => "System",
+            Bind::ToggleUi | Bind::Sidebar | Bind::Quit => "System",
             _ => "Menus",
         }
     }
@@ -138,6 +141,7 @@ impl Bind {
             Bind::Home => Action::Home,
             Bind::End => Action::End,
             Bind::ToggleUi => Action::ToggleUi,
+            Bind::Sidebar => Action::Sidebar,
             Bind::Quit => Action::Quit,
         }
     }
@@ -443,6 +447,7 @@ pub fn builtin(name: &str) -> Option<Controls> {
     m.insert(Bind::Home, slots(&["Home"], &[]));
     m.insert(Bind::End, slots(&["End"], &[]));
     m.insert(Bind::ToggleUi, slots(&["F2", "Ctrl+t"], &[P::Back]));
+    m.insert(Bind::Sidebar, slots(&["F3", "Ctrl+b"], &[]));
     m.insert(Bind::Quit, slots(&["q"], &[]));
     let mut c = Controls {
         preset: name.to_string(),

@@ -1,6 +1,6 @@
 # Maintainer: kaijukiller
 pkgname=play_killer
-pkgver=0.5.1
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Terminal game & application launcher for Windows programs via Wine and Proton"
 arch=('x86_64' 'aarch64')
@@ -43,6 +43,7 @@ package() {
   cd "$(_srcdir)"
   install -Dm755 target/release/play_killer "$pkgdir/usr/bin/play_killer"
   install -Dm644 packaging/play_killer.desktop "$pkgdir/usr/share/applications/play_killer.desktop"
+  install -Dm644 packaging/play_killer.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/play_killer.svg"
   install -Dm644 packaging/70-play-killer-controllers.rules "$pkgdir/usr/lib/udev/rules.d/70-play-killer-controllers.rules"
   install -Dm644 packaging/play-killer-uinput.conf "$pkgdir/usr/lib/modules-load.d/play-killer-uinput.conf"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

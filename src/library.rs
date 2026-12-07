@@ -31,11 +31,16 @@ pub struct Game {
     /// Proton only: start the program directly (`runinprefix`) instead of through Proton's
     /// steam.exe helper. None = decide automatically.
     pub proton_direct: Option<bool>,
+    /// The user's category labels this game is filed under (any number).
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Library {
     pub games: Vec<Game>,
+    /// Category labels in the user's order. Every label a game uses is listed here.
+    pub categories: Vec<String>,
 }
 
 impl Library {
@@ -57,6 +62,95 @@ impl Library {
 
     pub fn sort(&mut self) {
         self.games.sort_by_key(|g| g.name.to_lowercase());
+        // keep the category list complete and free of duplicates
+        let mut seen: Vec<String> = Vec::new();
+        for c in self
+            .categories
+            .iter()
+            .chain(self.games.iter().flat_map(|g| g.categories.iter()))
+        {
+            let c = c.trim();
+            if !c.is_empty() && !seen.iter().any(|s| s.eq_ignore_ascii_case(c)) {
+                seen.push(c.to_string());
+            }
+        }
+        self.categories = seen;
+    }
+
+    /// Indexes of the games filed under `cat` (case-insensitive), in library order.
+    pub fn in_category(&self, cat: &str) -> Vec<usize> {
+        self.games
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.categories.iter().any(|c| c.eq_ignore_ascii_case(cat)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Adds a category label (if new) and returns its canonical spelling.
+    pub fn add_category(&mut self, name: &str) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(c) = self
+            .categories
+            .iter()
+            .find(|c| c.eq_ignore_ascii_case(name))
+        {
+            return Some(c.clone());
+        }
+        self.categories.push(name.to_string());
+        Some(name.to_string())
+    }
+
+    /// Renames a category everywhere. Renaming onto an existing label merges the two.
+    pub fn rename_category(&mut self, old: &str, new: &str) {
+        let new = new.trim();
+        if new.is_empty() {
+            return;
+        }
+        for g in &mut self.games {
+            for c in &mut g.categories {
+                if c.eq_ignore_ascii_case(old) {
+                    *c = new.to_string();
+                }
+            }
+            let mut seen: Vec<String> = Vec::new();
+            g.categories.retain(|c| {
+                let dup = seen.iter().any(|s| s.eq_ignore_ascii_case(c));
+                seen.push(c.clone());
+                !dup
+            });
+        }
+        for c in &mut self.categories {
+            if c.eq_ignore_ascii_case(old) {
+                *c = new.to_string();
+            }
+        }
+        self.sort();
+    }
+
+    /// Removes a category label; its games are kept.
+    pub fn delete_category(&mut self, name: &str) {
+        for g in &mut self.games {
+            g.categories.retain(|c| !c.eq_ignore_ascii_case(name));
+        }
+        self.categories.retain(|c| !c.eq_ignore_ascii_case(name));
+    }
+
+    /// Moves a category one place up (-1) or down (+1) in the user's order.
+    pub fn move_category(&mut self, name: &str, dir: i32) {
+        if let Some(i) = self
+            .categories
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(name))
+        {
+            let j = i as i32 + dir;
+            if j >= 0 && (j as usize) < self.categories.len() {
+                self.categories.swap(i, j as usize);
+            }
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&Game> {
@@ -178,6 +272,48 @@ pub fn split_args(s: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn categories() {
+        let g = |name: &str, cats: &[&str]| Game {
+            id: name.into(),
+            name: name.into(),
+            categories: cats.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        };
+        let mut lib = Library {
+            games: vec![g("b", &["RPG", "Favorites"]), g("a", &["rpg"]), g("c", &[])],
+            categories: vec!["Favorites".into()],
+        };
+        lib.sort();
+        assert_eq!(
+            lib.categories,
+            ["Favorites", "rpg"],
+            "labels from games are added once, first spelling wins"
+        );
+        assert_eq!(lib.in_category("RPG").len(), 2, "case-insensitive");
+        assert_eq!(
+            lib.games.iter().filter(|g| g.categories.is_empty()).count(),
+            1
+        );
+        lib.rename_category("rpg", "Favorites");
+        assert_eq!(
+            lib.categories,
+            ["Favorites"],
+            "renaming onto a label merges"
+        );
+        assert_eq!(lib.get("b").unwrap().categories, ["Favorites"]);
+        assert_eq!(lib.add_category(" favorites "), Some("Favorites".into()));
+        lib.add_category("Racing");
+        lib.move_category("Racing", -1);
+        assert_eq!(lib.categories, ["Racing", "Favorites"]);
+        lib.delete_category("favorites");
+        assert_eq!(lib.games.len(), 3);
+        assert!(lib.games.iter().all(|g| g.categories.is_empty()));
+        // old library files without the field still load
+        let old: Library = serde_json::from_str(r#"{"games":[{"id":"x","name":"X"}]}"#).unwrap();
+        assert!(old.categories.is_empty() && old.games[0].categories.is_empty());
+    }
 
     #[test]
     fn slug_works() {

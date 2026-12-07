@@ -5,6 +5,7 @@
 set -e
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RULES=/etc/udev/rules.d/70-play-killer-controllers.rules
 if [ "$1" = "--udev" ]; then
@@ -17,12 +18,13 @@ if [ "$1" = "--udev" ]; then
 fi
 if [ "$1" = "--uninstall" ]; then
     [ -f "$RULES" ] && sudo rm -f "$RULES" /etc/modules-load.d/play-killer-uinput.conf && sudo udevadm control --reload-rules
-    rm -f "$BIN/play_killer" "$APPS/play_killer.desktop"
+    rm -f "$BIN/play_killer" "$APPS/play_killer.desktop" "$ICONS/play_killer.svg"
     echo "play_killer removed (your library in ~/.config/play_killer was kept)."
     exit 0
 fi
-mkdir -p "$BIN" "$APPS"
+mkdir -p "$BIN" "$APPS" "$ICONS"
 install -m755 "$HERE/play_killer" "$BIN/play_killer"
+install -m644 "$HERE/play_killer.svg" "$ICONS/play_killer.svg"
 sed "s|^Exec=.*|Exec=$BIN/play_killer|" "$HERE/play_killer.desktop" > "$APPS/play_killer.desktop"
 echo "Installed to $BIN/play_killer"
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: add $BIN to your PATH to run 'play_killer' from any terminal.";; esac

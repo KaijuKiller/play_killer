@@ -16,7 +16,7 @@ mkdir -p "$dir/play_killer_data" dist
 touch "$dir/play_killer_data/.keep"
 install -m755 "$bin" packaging/install.sh "$dir/"
 cp README.md CHANGELOG.md LICENSE THIRD_PARTY_LICENSES.md \
-   packaging/play_killer.desktop packaging/70-play-killer-controllers.rules "$dir/"
+   packaging/play_killer.desktop packaging/play_killer.svg packaging/70-play-killer-controllers.rules "$dir/"
 sed "s/@VERSION@/$version/; s/@ARCH@/$arch/" packaging/PORTABLE.txt > "$dir/PORTABLE.txt"
 tar --owner=0 --group=0 -czf "dist/$name-portable.tar.gz" -C "$stage" "$name"
 echo "dist/$name-portable.tar.gz"

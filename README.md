@@ -4,9 +4,16 @@ A terminal game & application launcher for running Windows programs on Linux thr
 
 It never connects to a game store: you add your own installers and executables.
 
+![play_killer's desktop UI: the side menu lists games by category, the grid of the selected category beside it](docs/screenshots/desktop.png)
+
+*The desktop UI in the entropy theme. More screenshots below.*
+
 ## Features
 
 - **Library grid.** Each game shows its name next to an icon. You can switch to **game boxes** (cover art) in Options.
+- **Categories.** Give games your own labels (Favorites, RPG, Co-op…); a game can have several. Pick them with **Categories** when adding or editing a game, and create, rename, reorder or delete them in Options › Categories….
+- **Side menu (desktop UI).** Every game is listed on the left, grouped under All games, each category and Uncategorized. Click a heading or press Enter on it to fold or unfold that group (all are unfolded at first); **[ ]** step through categories, **F3** or **Ctrl+B** hides the menu. The grid beside it shows the chosen group.
+- **Category tabs (10-foot UI).** A tab row above the grid; **LB / RB** switch tabs.
 - **Images through `imgcat`** (the iTerm2 inline-image protocol) when the terminal supports it: iTerm2, WezTerm, Konsole, mintty, Rio, Tabby, Hyper…
   If the `imgcat` program is installed, play_killer uses it to encode the images. Otherwise a built-in encoder writes the same protocol.
   Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
@@ -17,7 +24,9 @@ It never connects to a game store: you add your own installers and executables.
 - **⚙ Options** (the red gear button, top right):
   - Default UI: Desktop / 10-foot. **F2** (or the controller's Back/Select button) switches between them any time.
   - Library display: Icons + names / Game boxes
-  - Color theme: **Crimson** (red & black, the default), Ocean, Emerald, Amethyst, Amber, Mono
+  - Color theme: **entropy** (red on near-black, the default), emerald, cobalt, amber, amethyst, mono. These are the same themes as chat_killer and the Entropy desktop. On terminals that don't announce 24-bit colour (`COLORTERM`), hand-picked 256-colour values are used; `PLAY_KILLER_COLORS=256` or `truecolor` overrides the detection.
+  - Side menu (desktop): Shown / Hidden
+  - **Categories…**: create, rename, reorder and delete categories
   - Images: Auto / Force imgcat / ASCII art
   - **Proton downloads**: turning it on adds a **↓ Proton** button next to Options. From there you can download GE-Proton, Wine-GE or Kron4ek Wine builds straight from GitHub releases. Progress bars appear in the library grid panel.
   - **SteamGridDB covers**: turning it on adds **Customize Cover** to each game page (needs a free API key from steamgriddb.com → Preferences → API). You can browse covers and icons for a game and apply one.
@@ -101,12 +110,21 @@ SDL reads Valve and Sony controllers directly through hidraw. That's how touchpa
 | Edit game | E | — | X |
 | Search | / | / Search | — |
 | Customize cover | C | Customize Cover | — |
-| Switch tabs | ← → / [ ] | click tab | LB / RB |
+| Switch tabs / categories | ← → / [ ] | click tab or side menu heading | LB / RB |
+| Show / hide side menu (desktop) | F3, Ctrl+B | ◂ / ☰ in the top bar | — |
 | Toggle 10-foot / desktop | F2, Ctrl+T | — | Back / Select |
 | Quick play (launch selected game) | F9 | — | (bind one, e.g. a rear paddle) |
 | Quit | Q, Ctrl+C | — | — |
 
 These are the defaults. Everything except Ctrl+C can be remapped in **Options › Controls & presets**.
+
+In the desktop UI, ← from the leftmost grid column moves into the side menu and → returns to the grid.
+
+![The 10-foot UI with category tabs above the game boxes](docs/screenshots/tenfoot.png)
+
+![Choosing a game's categories](docs/screenshots/categories.png)
+
+![The six themes: entropy, emerald, cobalt, amber, amethyst and mono](docs/screenshots/themes.png)
 
 ## In-game controller remapping (Options › Controls › *In-game*)
 
@@ -248,6 +266,8 @@ Other environment variables:
 - `PLAY_KILLER_PREFIX_TIMEOUT=<seconds>` changes the 4-minute limit for creating a Wine prefix.
 - `PROTON_USE_WOW64=0|1` overrides play_killer's automatic choice of Proton's WoW64 mode.
 - `PLAY_KILLER_MAPPER_EXE=<path>` uses another binary as the in-game remapping helper (for testing).
+
+- `PLAY_KILLER_COLORS=256|truecolor` forces the colour depth.
 
 Set `PLAY_KILLER_HOME=/some/dir` to keep all of this in one folder instead. `PLAY_KILLER_IMGCAT=1` or `0` forces image support detection on or off.
 
