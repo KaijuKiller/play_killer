@@ -1,6 +1,5 @@
-//! Colour themes, shared with chat_killer and the Entropy desktop. The default, `entropy`, is
-//! red on a warm near-black. Every theme shares the same near-black neutrals and swaps the
-//! accent colours.
+//! Colour themes. The default, `entropy`, is red on a warm near-black. Every theme shares the
+//! same near-black neutrals and swaps the accent colours.
 //!
 //! Colours are 24-bit RGB. On terminals that don't announce 24-bit colour
 //! (`COLORTERM=truecolor` or `24bit`), each theme uses hand-picked 256-colour values and the
@@ -91,7 +90,7 @@ const fn idx(hex: u32) -> Color {
     Color::Indexed(nearest(hex))
 }
 
-// Neutrals every theme shares (chat_killer's values).
+// Neutrals every theme shares.
 const BG: u32 = 0x0b0a0a;
 const SURFACE: u32 = 0x141213;
 const FG: u32 = 0xd8d0d0;
@@ -121,7 +120,7 @@ macro_rules! themes {
 }
 
 // 24-bit colours, then the hand-picked 256-colour ones (nearest-match would turn the dark
-// tints grey). Same values as chat_killer.
+// tints grey).
 //          accent   bright   dark     mid      on accent  | 256 colours
 themes! {
     "entropy":  0xd41f2f 0xff3d4f 0x3b0a10 0x8a1420 0xffffff | 160 196 52 88 231;
@@ -158,7 +157,7 @@ pub fn all() -> &'static [Theme] {
     }
 }
 
-/// The Options button is always Entropy red, whatever theme is active.
+/// The Options button is always the entropy theme's red, whatever theme is active.
 pub fn options_red() -> Color {
     all()[0].accent
 }

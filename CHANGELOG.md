@@ -4,8 +4,8 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [0.6.0]
 
-- New look, shared with chat_killer and the Entropy desktop: a top bar with the program badge,
-  square borders, uppercase section headers, and a status bar with a key-hint line.
+- New look: a top bar with the program badge, square borders, uppercase section headers, and a
+  status bar with a key-hint line.
 - Themes are now entropy (default), emerald, cobalt, amber, amethyst and mono, with
   hand-picked 256-colour fallbacks (`PLAY_KILLER_COLORS` overrides the detection). Crimson and
   Ocean settings carry over as entropy and cobalt.

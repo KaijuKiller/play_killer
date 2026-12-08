@@ -66,7 +66,7 @@ fn fill(f: &mut Frame, rect: Rect, style: Style) {
     rw(f, Block::new().style(style), rect);
 }
 
-/// A square-bordered panel with its title as a section header (chat_killer style).
+/// A square-bordered panel with its title as a section header.
 fn panel<'a>(t: &Theme, title: String) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Plain)
@@ -298,7 +298,7 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
     let mid_y = area.y + area.height / 2;
     let mut x = area.x;
 
-    // program badge, as in chat_killer
+    // program badge
     let badge = if ten {
         "  play_killer  "
     } else {
@@ -447,7 +447,7 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// Status bar (chat_killer's `[a] [b] [c]` line on the dark tint) and the key-hint line.
+/// Status bar (an `[a] [b] [c]` line on the dark tint) and the key-hint line.
 fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     let [status, hint_area] =

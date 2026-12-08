@@ -24,7 +24,7 @@ It never connects to a game store: you add your own installers and executables.
 - **⚙ Options** (the red gear button, top right):
   - Default UI: Desktop / 10-foot. **F2** (or the controller's Back/Select button) switches between them any time.
   - Library display: Icons + names / Game boxes
-  - Color theme: **entropy** (red on near-black, the default), emerald, cobalt, amber, amethyst, mono. These are the same themes as chat_killer and the Entropy desktop. On terminals that don't announce 24-bit colour (`COLORTERM`), hand-picked 256-colour values are used; `PLAY_KILLER_COLORS=256` or `truecolor` overrides the detection.
+  - Color theme: **entropy** (red on near-black, the default), emerald, cobalt, amber, amethyst, mono. On terminals that don't announce 24-bit colour (`COLORTERM`), hand-picked 256-colour values are used; `PLAY_KILLER_COLORS=256` or `truecolor` overrides the detection.
   - Side menu (desktop): Shown / Hidden
   - **Categories…**: create, rename, reorder and delete categories
   - Images: Auto / Force imgcat / ASCII art
