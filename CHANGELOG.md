@@ -2,6 +2,10 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- New icon: the controller inside a screen.
+
 ## [0.8.0]
 
 - **Install mods** from `.zip`, `.7z`, `.tar.gz`/`.tar.xz`/`.tar` archives or unpacked folders on
