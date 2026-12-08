@@ -2,6 +2,15 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Install mods** from `.zip`, `.7z`, `.tar.gz`/`.tar.xz`/`.tar` archives or unpacked folders on
+  a game's Mods page. A popup shows what the mod adds and skips a single wrapping folder.
+- Replaced game files are backed up; mods can be switched off and on, reordered (later mods win
+  when files clash), renamed and removed, and the game's own files come back.
+- Paths are matched ignoring case, archives can't write outside the game folder, FOMOD
+  installers get a warning, and new mod-loader DLLs a mod brings are pointed out.
+
 ## [0.7.0]
 
 - **Proton options** (Wine options for Wine games) on every game page: winecfg, runtimes through

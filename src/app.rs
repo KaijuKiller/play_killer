@@ -141,6 +141,16 @@ pub enum AppEvent {
         id: String,
         pgid: i32,
     },
+    /// A mod archive or folder was unpacked into the store, ready to install.
+    ModStaged {
+        game_id: String,
+        result: Result<crate::mods::Staged, String>,
+    },
+    /// A mod job (install, switch on/off, reorder, remove) finished.
+    ModsDone {
+        game_id: String,
+        result: Result<String, String>,
+    },
     /// Background step status (e.g. creating a prefix); None clears it.
     Busy {
         id: String,
@@ -375,6 +385,12 @@ pub enum ConfirmKind {
     /// What to do with an entry on a game's Proton options / Mods page (the controller's way
     /// to edit or remove one).
     PageEntry(crate::gamecfg::PageRow),
+    /// Uninstalling a mod from a game.
+    RemoveMod {
+        game_id: String,
+        index: usize,
+        name: String,
+    },
     /// Deleting a category label (its games stay). `pick` is the category popup's state.
     DeleteCategory {
         name: String,
@@ -450,6 +466,13 @@ pub enum Modal {
         pick: Option<Vec<String>>,
         sel: usize,
     },
+    /// Confirm installing an unpacked mod; `strip` skips the archive's single top folder.
+    ModInstall {
+        game_id: String,
+        staged: crate::mods::Staged,
+        strip: bool,
+        sel: usize,
+    },
     /// winetricks runtimes to install into a game's prefix (`checked` per `gamecfg::RUNTIMES`).
     Runtimes {
         id: String,
@@ -479,7 +502,11 @@ impl Modal {
             ConfirmKind::PageEntry(crate::gamecfg::PageRow::Launch(_)) => {
                 vec!["Arguments", "Rename", "Remove", "Cancel"]
             }
+            ConfirmKind::PageEntry(crate::gamecfg::PageRow::Mod(_)) => {
+                vec!["Move up", "Move down", "Rename", "Remove", "Cancel"]
+            }
             ConfirmKind::PageEntry(_) => vec!["Remove", "Cancel"],
+            ConfirmKind::RemoveMod { .. } => vec!["Remove", "Cancel"],
         }
     }
 }
@@ -913,6 +940,10 @@ pub struct App {
     pub page_sel: usize,
     /// Mod-loader DLLs next to the game shown on the Mods page.
     pub page_loaders: Vec<String>,
+    /// The Mods page's game's installed mods (reloaded after each mod job).
+    pub page_mods: crate::mods::ModList,
+    /// A mod job running in the background: (game id, what it's doing).
+    pub mod_job: Option<(String, String)>,
     pub form: Form,
     pub options_sel: usize,
     pub proton: ProtonState,
@@ -1010,6 +1041,8 @@ impl App {
             detail_cols: 1,
             page_sel: 0,
             page_loaders: Vec::new(),
+            page_mods: Default::default(),
+            mod_job: None,
             form: Form::default(),
             options_sel: 0,
             proton: ProtonState {
@@ -1328,7 +1361,7 @@ impl App {
         }
     }
 
-    fn spawn<F>(&self, f: F)
+    pub(crate) fn spawn<F>(&self, f: F)
     where
         F: FnOnce() -> AppEvent + Send + 'static,
     {
@@ -3164,6 +3197,15 @@ impl App {
                     Some(m)
                 }
             }
+            (
+                Modal::ModInstall {
+                    game_id,
+                    staged,
+                    strip,
+                    ..
+                },
+                Hit::ModalButton(i),
+            ) => self.mod_install_action(game_id, staged, strip, i, Action::Select),
             (Modal::Confirm { kind, .. }, Hit::ModalButton(i)) => {
                 self.modal_action(Modal::Confirm { kind, sel: i }, Action::Select)
             }
@@ -3256,6 +3298,10 @@ impl App {
                                     result: runners::remove_runner(&root)
                                         .map_err(|e| e.to_string()),
                                 });
+                            }
+                            (ConfirmKind::RemoveMod { game_id, index, .. }, _) => {
+                                let (g, i) = (game_id.clone(), *index);
+                                self.remove_mod(&g, i);
                             }
                             (ConfirmKind::PageEntry(row), l) => {
                                 let row = row.clone();
@@ -3523,6 +3569,12 @@ impl App {
                 Some(Modal::TemplatePick { sel })
             }
             Modal::Runtimes { id, checked, sel } => self.runtimes_action(id, checked, sel, a),
+            Modal::ModInstall {
+                game_id,
+                staged,
+                strip,
+                sel,
+            } => self.mod_install_action(game_id, staged, strip, sel, a),
             Modal::Categories { mut pick, mut sel } => {
                 // rows: every category, then "+ New category"
                 let cats = self.library.categories.clone();
@@ -4307,6 +4359,8 @@ impl App {
                     Err(e) => self.toast(format!("{} failed: {}", tag, e), true),
                 }
             }
+            AppEvent::ModStaged { game_id, result } => self.mod_staged(game_id, result),
+            AppEvent::ModsDone { game_id, result } => self.mods_done(game_id, result),
             AppEvent::GameExited { id, secs, code } => {
                 self.running.remove(&id);
                 self.pgids.remove(&id);
@@ -6264,5 +6318,155 @@ exit 0
         );
         assert_eq!(pretty_name(Path::new("/x/doom.exe")), "Doom");
         assert_eq!(pretty_name(Path::new("/x/setup.exe")), "setup");
+    }
+
+    #[test]
+    fn mods_install_toggle_reorder_remove() {
+        use crate::gamecfg::{GamePick, PageRow};
+        let mut app = test_app("modflow");
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let dir = app.paths.data.join("games/modflow");
+        fs::create_dir_all(dir.join("Data")).unwrap();
+        fs::write(dir.join("Game.exe"), b"MZ").unwrap();
+        fs::write(dir.join("Data/tex.dds"), "original").unwrap();
+        app.library.games.push(Game {
+            id: "mf".into(),
+            name: "Mod Flow".into(),
+            exe: dir.join("Game.exe"),
+            ..Default::default()
+        });
+        app.detail_id = "mf".into();
+        app.screen = Screen::Details;
+        app.activate(Hit::Mods, false);
+        assert_eq!(app.screen, Screen::Mods);
+        let wait = |app: &mut App| {
+            let ev = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("mod job finished");
+            app.on_event(ev);
+        };
+        let downloads = app.paths.data.join("dl");
+        fs::create_dir_all(&downloads).unwrap();
+
+        // An archive wrapped in one folder: the folder is skipped, and the replaced file is
+        // backed up.
+        let a = downloads.join("Better Textures-123-1-0-1700000000.zip");
+        crate::mods::tests::zip_of(
+            &a,
+            &[
+                ("Better Textures/Data/tex.dds", "better"),
+                ("Better Textures/dinput8.dll", "asi"),
+            ],
+        );
+        app.game_pick_done(GamePick::ModArchive("mf".into()), a);
+        assert!(app.mod_job.is_some());
+        wait(&mut app);
+        let Some(Modal::ModInstall { staged, strip, .. }) = &app.modal else {
+            panic!("install popup: {:?}", app.modal.is_some())
+        };
+        assert_eq!(staged.name, "Better Textures");
+        assert!(*strip);
+        let ui = crate::ui::tests::screen_text(&mut app, 110, 34);
+        assert!(
+            ui.contains("INSTALL MOD")
+                && ui.contains("Keep top folder")
+                && ui.contains("backed up"),
+            "{ui}"
+        );
+        app.dispatch(Action::Select); // Install
+        assert!(app.modal.is_none());
+        wait(&mut app);
+        assert_eq!(
+            fs::read_to_string(dir.join("Data/tex.dds")).unwrap(),
+            "better"
+        );
+        assert_eq!(app.page_mods.mods.len(), 1);
+        assert_eq!(app.page_loaders, vec!["dinput8".to_string()]);
+        assert!(app
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.0.contains("dinput8.dll")));
+
+        // A second mod from a folder, replacing the first one's texture.
+        let b = downloads.join("Sharper");
+        fs::create_dir_all(b.join("data")).unwrap();
+        fs::write(b.join("data/TEX.dds"), "sharper").unwrap();
+        app.game_pick_done(GamePick::ModFolder("mf".into()), b);
+        wait(&mut app);
+        app.dispatch(Action::Select);
+        wait(&mut app);
+        assert_eq!(
+            fs::read_to_string(dir.join("Data/tex.dds")).unwrap(),
+            "sharper"
+        );
+        assert_eq!(app.page_mods.overridden(0), 1);
+
+        // Moving the first mod later makes it win.
+        app.page_sel = app
+            .page_rows()
+            .iter()
+            .position(|r| *r == PageRow::Mod(0))
+            .unwrap();
+        app.page_entry_choice(PageRow::Mod(0), "Move down");
+        wait(&mut app);
+        assert_eq!(app.page_rows()[app.page_sel], PageRow::Mod(1));
+        assert_eq!(app.page_mods.mods[1].name, "Better Textures");
+        assert_eq!(
+            fs::read_to_string(dir.join("Data/tex.dds")).unwrap(),
+            "better"
+        );
+
+        // Switching it off brings the other mod's file back.
+        app.dispatch(Action::Select);
+        wait(&mut app);
+        assert!(!app.page_mods.mods[1].enabled);
+        assert_eq!(
+            fs::read_to_string(dir.join("Data/tex.dds")).unwrap(),
+            "sharper"
+        );
+
+        // Removing both restores the game's own file.
+        for _ in 0..2 {
+            app.page_sel = app
+                .page_rows()
+                .iter()
+                .position(|r| *r == PageRow::Mod(0))
+                .unwrap();
+            app.dispatch(Action::Delete);
+            assert!(matches!(
+                app.modal,
+                Some(Modal::Confirm {
+                    kind: ConfirmKind::RemoveMod { .. },
+                    ..
+                })
+            ));
+            app.dispatch(Action::Select);
+            wait(&mut app);
+        }
+        assert!(app.page_mods.mods.is_empty());
+        assert_eq!(
+            fs::read_to_string(dir.join("Data/tex.dds")).unwrap(),
+            "original"
+        );
+        assert!(!dir.join("dinput8.dll").exists());
+        assert!(app
+            .page_rows()
+            .get(app.page_sel)
+            .is_some_and(PageRow::selectable));
+
+        // Cancelling the popup throws the unpacked copy away.
+        let c = downloads.join("loose.zip");
+        crate::mods::tests::zip_of(&c, &[("readme.txt", "hi")]);
+        app.game_pick_done(GamePick::ModArchive("mf".into()), c);
+        wait(&mut app);
+        app.dispatch(Action::Back);
+        let store = app.paths.mods().join("mf");
+        let left: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert!(left.iter().all(|e| e.file_name() == "backup"), "{:?}", left);
     }
 }

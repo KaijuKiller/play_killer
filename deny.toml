@@ -20,6 +20,8 @@ allow = [
     "Unicode-3.0",
     "Unlicense",
     "CDLA-Permissive-2.0",
+    # ppmd-rust (7z PPMd decoding) offers "CC0-1.0 OR MIT-0"; MIT-0 is MIT without the notice clause.
+    "MIT-0",
     # File-level weak copyleft (option-ext, via dirs). Used unmodified; its source is on crates.io.
     "MPL-2.0",
 ]

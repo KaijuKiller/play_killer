@@ -226,11 +226,21 @@ Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller
 - **Environment variables**: `NAME=value` pairs added to every launch, e.g. `DXVK_ASYNC=1`, `PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WOW64=0`.
 - **DLL overrides**: which copy of a DLL Wine loads: the game's, Wine's, either first, or none (`WINEDLLOVERRIDES`). ←→ changes the mode.
 
-![A game's Mods page: launch options and the mod-loader DLLs found next to the game](docs/screenshots/mods.png)
+![A game's Mods page: installed mods, launch options and the mod-loader DLLs found next to the game](docs/screenshots/mods.png)
 
 **Mods**:
 - **Open game folder**, where most mods are copied to.
 - **Run a program in this prefix…**: a mod manager, patcher or a mod's installer, with the game's Wine/Proton build, prefix and settings.
+- **Installed mods**: **+ Install mod from archive…** takes a `.zip`, `.7z`, `.tar.gz`/`.tgz`, `.tar.xz` or `.tar` (e.g. a manual download from a mod site); **+ Install mod from a folder…** takes an unpacked mod (unpack `.rar` files yourself, they aren't supported). Before installing, a popup shows what the mod adds and where:
+  - If everything in the archive sits in one folder (`Better Lighting/Data/…`), that folder is skipped so its contents land in the game folder. **Keep top folder** copies it as is; play_killer keeps it by default when it's a folder the game already has, such as `Data` or `BepInEx`.
+  - Files are matched to the game's regardless of upper/lower case (`data/TEX.dds` replaces `Data/tex.dds`).
+  - Every game file a mod replaces is backed up first. **Enter** switches a mod off and on; **E** (X on a controller) moves it up or down the load order, renames or removes it. When two mods have the same file, the one further down wins; the list shows how many of a mod's files are replaced by mods below it. Removing or switching off a mod brings back the file it replaced, from another mod or the game's backup.
+  - Mods with a FOMOD installer (a mod manager's options screen) are copied as is, with a warning; pick the folders you want into a folder and install that instead.
+  - Mods go into the game's folder. **Install into** picks another folder (for example a `Data` folder or a game whose program sits in a subfolder) while no mods are installed.
+  - The game must not be running while mods change. Mod copies and backups live in `~/.local/share/play_killer/mods/<game>/`.
+
+![Installing a mod: what it adds and where](docs/screenshots/mod-install.png)
+
 - **Launch options**: other programs that start the game, such as a script extender's loader. Each one becomes an extra ▶ button under PLAY and counts towards playtime. E (X on a controller) renames one, changes its arguments or removes it.
 - **Mod loaders**: many mods (ASI Loader, BepInEx, ReShade, ENB, script extenders…) work by putting a DLL such as `dinput8.dll`, `winhttp.dll`, `version.dll` or `dxgi.dll` next to the game. Wine loads its own copy of those instead, so the mod silently does nothing. play_killer lists the ones it finds next to the game: tick one to load the game's copy.
 

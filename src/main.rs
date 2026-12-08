@@ -18,6 +18,7 @@ mod images;
 mod library;
 mod mapper;
 mod mapperd;
+mod mods;
 mod runners;
 mod sgdb;
 mod theme;

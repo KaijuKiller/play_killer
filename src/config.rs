@@ -212,6 +212,10 @@ impl Paths {
     pub fn logs(&self) -> PathBuf {
         self.data.join("logs")
     }
+    /// Installed mods, one folder per game (see `mods.rs`).
+    pub fn mods(&self) -> PathBuf {
+        self.data.join("mods")
+    }
     pub fn downloads(&self) -> PathBuf {
         self.cache.join("downloads")
     }

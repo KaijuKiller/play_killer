@@ -77,6 +77,12 @@ pub enum PageRow {
     AddLaunch,
     /// A mod-loader DLL found next to the game (lower-case name without `.dll`).
     Loader(String),
+    /// The folder mods are installed into.
+    ModRoot,
+    /// An installed mod (index into the load order).
+    Mod(usize),
+    AddModArchive,
+    AddModFolder,
 }
 
 impl PageRow {
@@ -107,6 +113,11 @@ pub enum GameText {
         id: String,
         index: usize,
     },
+    /// A new name for installed mod `index`.
+    ModName {
+        id: String,
+        index: usize,
+    },
 }
 
 /// Files picked on the game pages.
@@ -116,6 +127,12 @@ pub enum GamePick {
     RunExe(String),
     /// Add a program as a launch option.
     LaunchOption(String),
+    /// Install a mod from an archive.
+    ModArchive(String),
+    /// Install a mod from a folder.
+    ModFolder(String),
+    /// The folder mods are installed into.
+    ModRoot(String),
 }
 
 /// Mod-loader DLLs in `dir` (names without `.dll`, lower case, sorted).
@@ -170,6 +187,10 @@ impl App {
             Screen::Mods => {
                 v.push(PageRow::Section("Files"));
                 v.extend([PageRow::OpenGame, PageRow::RunExe]);
+                v.push(PageRow::Section("Installed mods"));
+                v.push(PageRow::ModRoot);
+                v.extend((0..self.page_mods.mods.len()).map(PageRow::Mod));
+                v.extend([PageRow::AddModArchive, PageRow::AddModFolder]);
                 v.push(PageRow::Section("Launch options"));
                 v.extend((0..g.launch_options.len()).map(PageRow::Launch));
                 v.push(PageRow::AddLaunch);
@@ -194,6 +215,7 @@ impl App {
             .and_then(game_dir)
             .map(|d| detect_loaders(&d))
             .unwrap_or_default();
+        self.page_mods = crate::mods::Store::open(self.paths.mods().join(&self.detail_id)).list;
         self.screen = screen;
         self.page_sel = self
             .page_rows()
@@ -380,6 +402,65 @@ impl App {
                     false,
                 );
             }
+            PageRow::ModRoot => {
+                if !self.page_mods.mods.is_empty() {
+                    return self.toast(
+                        "Remove the installed mods before choosing another folder",
+                        true,
+                    );
+                }
+                let start = self
+                    .mod_root(&g)
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::Game(GamePick::ModRoot(id)),
+                    &[],
+                    true,
+                )));
+            }
+            PageRow::Mod(i) => {
+                let Some(m) = self.page_mods.mods.get(i) else {
+                    return;
+                };
+                let (on, name) = (!m.enabled, m.name.clone());
+                let label = format!(
+                    "{} {}",
+                    if on { "Switching on" } else { "Switching off" },
+                    name
+                );
+                self.mod_job(&id, label, move |s| {
+                    s.set_enabled(i, on)?;
+                    Ok(if on {
+                        format!("{} is on", name)
+                    } else {
+                        format!("{} is off — the game's own files are back", name)
+                    })
+                });
+            }
+            PageRow::AddModArchive | PageRow::AddModFolder => {
+                if self.mod_root(&g).is_none() {
+                    return self.error(
+                        "Game folder not found",
+                        "Choose the folder to install mods into first (the \"Install into\" row).",
+                    );
+                }
+                let folder = row == PageRow::AddModFolder;
+                let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                let start = dirs::download_dir().filter(|d| d.is_dir()).unwrap_or(home);
+                let (target, exts): (GamePick, &'static [&'static str]) = if folder {
+                    (GamePick::ModFolder(id), &[])
+                } else {
+                    (GamePick::ModArchive(id), crate::mods::ARCHIVE_EXTS)
+                };
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::Game(target),
+                    exts,
+                    folder,
+                )));
+            }
             PageRow::Section(_) | PageRow::Info(_) => {}
         }
     }
@@ -387,7 +468,7 @@ impl App {
     /// E / the controller's X: what to do with an entry, or the row's normal action.
     fn page_edit(&mut self, row: PageRow) {
         match row {
-            PageRow::Env(_) | PageRow::Dll(_) | PageRow::Launch(_) => {
+            PageRow::Env(_) | PageRow::Dll(_) | PageRow::Launch(_) | PageRow::Mod(_) => {
                 self.modal = Some(Modal::Confirm {
                     kind: crate::app::ConfirmKind::PageEntry(row),
                     sel: 0,
@@ -402,6 +483,39 @@ impl App {
         let id = self.detail_id.clone();
         match (choice, &row) {
             ("Remove", _) => self.page_delete(row),
+            ("Rename", PageRow::Mod(i)) => {
+                if let Some(m) = self.page_mods.mods.get(*i) {
+                    let name = m.name.clone();
+                    self.text_modal(
+                        "Name for this mod",
+                        name,
+                        GameText::ModName { id, index: *i },
+                    );
+                }
+            }
+            (dir @ ("Move up" | "Move down"), PageRow::Mod(i)) => {
+                let (i, up) = (*i, dir == "Move up");
+                let n = self.page_mods.mods.len();
+                if (up && i == 0) || (!up && i + 1 >= n) {
+                    return;
+                }
+                let name = self.page_mods.mods[i].name.clone();
+                if self.mod_job(&id, format!("Moving {}", name), move |s| {
+                    s.move_mod(i, up)?;
+                    Ok(format!(
+                        "{} now loads {}",
+                        name,
+                        if up { "earlier" } else { "later" }
+                    ))
+                }) {
+                    // Follow the mod to its new place.
+                    if up {
+                        self.page_sel -= 1;
+                    } else {
+                        self.page_sel += 1;
+                    }
+                }
+            }
             ("Rename", PageRow::Launch(i)) => {
                 let Some(o) = self.library.get(&id).and_then(|g| g.launch_options.get(*i)) else {
                     return;
@@ -452,6 +566,19 @@ impl App {
 
     fn page_delete(&mut self, row: PageRow) {
         let id = self.detail_id.clone();
+        if let PageRow::Mod(i) = row {
+            if let Some(m) = self.page_mods.mods.get(i) {
+                self.modal = Some(Modal::Confirm {
+                    kind: crate::app::ConfirmKind::RemoveMod {
+                        game_id: id,
+                        index: i,
+                        name: m.name.clone(),
+                    },
+                    sel: 0,
+                });
+            }
+            return;
+        }
         let Some(g) = self.library.get_mut(&id) else {
             return;
         };
@@ -632,6 +759,16 @@ impl App {
                 }
                 self.save_library();
             }
+            GameText::ModName { id, index } => {
+                let name = value.trim().to_string();
+                if name.is_empty() {
+                    return again(GameText::ModName { id, index }, value);
+                }
+                self.mod_job(&id, "Renaming".into(), move |s| {
+                    s.rename(index, &name)?;
+                    Ok(format!("Renamed to \"{}\"", name))
+                });
+            }
         }
         None
     }
@@ -673,7 +810,259 @@ impl App {
                     secret: false,
                 })
             }
+            GamePick::ModArchive(id) | GamePick::ModFolder(id) => {
+                let g = self.library.get(&id)?.clone();
+                let root = self.mod_root(&g)?;
+                let label = format!(
+                    "Unpacking {}",
+                    p.file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                );
+                if !self.mod_busy(&id) {
+                    self.mod_job = Some((id.clone(), label));
+                    let dir = self.paths.mods().join(&id);
+                    self.spawn(move || AppEvent::ModStaged {
+                        result: crate::mods::Store::open(dir)
+                            .stage(&p, &root)
+                            .map_err(|e| format!("{:#}", e)),
+                        game_id: id,
+                    });
+                }
+                None
+            }
+            GamePick::ModRoot(id) => {
+                let mut store = crate::mods::Store::open(self.paths.mods().join(&id));
+                if !store.list.mods.is_empty() {
+                    self.toast(
+                        "Remove the installed mods before choosing another folder",
+                        true,
+                    );
+                    return None;
+                }
+                let game = self.library.get(&id).and_then(game_dir);
+                store.list.root = (game.as_deref() != Some(p.as_path())).then(|| p.clone());
+                match store.save() {
+                    Ok(()) => {
+                        self.page_mods = store.list;
+                        self.toast(format!("Mods go into {}", p.display()), false);
+                    }
+                    Err(e) => self.error("Couldn't save the mod list", format!("{:#}", e)),
+                }
+                None
+            }
         }
+    }
+
+    /// The folder mods are installed into: the one chosen on the Mods page, else the game's.
+    pub fn mod_root(&self, g: &Game) -> Option<PathBuf> {
+        self.page_mods.root.clone().or_else(|| game_dir(g))
+    }
+
+    /// Whether a mod change can't start now (another is running, or the game is); says why.
+    fn mod_busy(&mut self, id: &str) -> bool {
+        if let Some((_, l)) = &self.mod_job {
+            let msg = format!("Wait for \"{}\" to finish", l);
+            self.toast(msg, true);
+            true
+        } else if self.running.contains_key(id) || self.tool_runs.contains_key(id) {
+            self.toast("Stop the game before changing its mods", true);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Runs a change to a game's mods in the background; `f` returns the message to show.
+    /// Returns false if it couldn't start.
+    fn mod_job<F>(&mut self, id: &str, label: String, f: F) -> bool
+    where
+        F: FnOnce(&mut crate::mods::Store) -> anyhow::Result<String> + Send + 'static,
+    {
+        if self.mod_busy(id) {
+            return false;
+        }
+        self.mod_job = Some((id.to_string(), label));
+        let (dir, game_id) = (self.paths.mods().join(id), id.to_string());
+        self.spawn(move || {
+            let mut store = crate::mods::Store::open(dir);
+            AppEvent::ModsDone {
+                game_id,
+                result: f(&mut store).map_err(|e| format!("{:#}", e)),
+            }
+        });
+        true
+    }
+
+    /// Buttons of the mod install popup.
+    pub fn mod_install_buttons(staged: &crate::mods::Staged, strip: bool) -> Vec<&'static str> {
+        match (&staged.wrapper, strip) {
+            (Some(_), true) => vec!["Install", "Keep top folder", "Cancel"],
+            (Some(_), false) => vec!["Install", "Skip top folder", "Cancel"],
+            (None, _) => vec!["Install", "Cancel"],
+        }
+    }
+
+    /// The popup shown once a mod is unpacked.
+    pub fn mod_install_action(
+        &mut self,
+        game_id: String,
+        staged: crate::mods::Staged,
+        mut strip: bool,
+        mut sel: usize,
+        a: Action,
+    ) -> Option<Modal> {
+        let buttons = Self::mod_install_buttons(&staged, strip);
+        let discard = |app: &App, staged: &crate::mods::Staged| {
+            crate::mods::Store::open(app.paths.mods().join(&game_id)).discard(&staged.id);
+        };
+        match a {
+            Action::Left | Action::Up | Action::BackTab => sel = sel.saturating_sub(1),
+            Action::Right | Action::Down | Action::Tab => sel = (sel + 1).min(buttons.len() - 1),
+            Action::Back | Action::Quit => {
+                discard(self, &staged);
+                return None;
+            }
+            Action::Select => match buttons[sel.min(buttons.len() - 1)] {
+                "Install" => {
+                    let Some(root) = self
+                        .library
+                        .get(&game_id)
+                        .cloned()
+                        .and_then(|g| self.mod_root(&g))
+                    else {
+                        discard(self, &staged);
+                        self.error("Game folder not found", "Nothing was installed.");
+                        return None;
+                    };
+                    let name = staged.name.clone();
+                    let st = staged.clone();
+                    let started =
+                        self.mod_job(&game_id, format!("Installing {}", name), move |s| {
+                            let r = s.install(&st, &st.name, strip, &root)?;
+                            let mut msg = format!(
+                                "Installed {}: {} file{}",
+                                name,
+                                r.files,
+                                if r.files == 1 { "" } else { "s" }
+                            );
+                            if r.replaced > 0 {
+                                msg += &format!(" ({} of the game's backed up)", r.replaced);
+                            }
+                            if r.conflicts > 0 {
+                                msg += &format!(", {} replacing other mods'", r.conflicts);
+                            }
+                            Ok(msg)
+                        });
+                    if !started {
+                        return Some(Modal::ModInstall {
+                            game_id,
+                            staged,
+                            strip,
+                            sel,
+                        });
+                    }
+                    return None;
+                }
+                "Cancel" => {
+                    discard(self, &staged);
+                    return None;
+                }
+                _ => strip = !strip,
+            },
+            _ => {}
+        }
+        Some(Modal::ModInstall {
+            game_id,
+            staged,
+            strip,
+            sel,
+        })
+    }
+
+    /// A mod was unpacked: ask how to install it.
+    pub fn mod_staged(&mut self, game_id: String, result: Result<crate::mods::Staged, String>) {
+        self.mod_job = None;
+        match result {
+            Ok(staged) => {
+                if self.modal.is_some() {
+                    // Something else is open; don't lose it — the copy is thrown away instead.
+                    crate::mods::Store::open(self.paths.mods().join(&game_id)).discard(&staged.id);
+                    return self.toast(
+                        "The mod wasn't installed: close the popup and try again",
+                        true,
+                    );
+                }
+                self.modal = Some(Modal::ModInstall {
+                    game_id,
+                    strip: staged.strip_default,
+                    staged,
+                    sel: 0,
+                });
+            }
+            Err(e) => self.error("Couldn't read the mod", e),
+        }
+    }
+
+    /// A mod job finished: refresh the page and say how it went.
+    pub fn mods_done(&mut self, game_id: String, result: Result<String, String>) {
+        self.mod_job = None;
+        let mut extra = String::new();
+        if self.detail_id == game_id {
+            self.page_mods = crate::mods::Store::open(self.paths.mods().join(&game_id)).list;
+            let before = std::mem::take(&mut self.page_loaders);
+            self.page_loaders = self
+                .detail_game()
+                .and_then(game_dir)
+                .map(|d| detect_loaders(&d))
+                .unwrap_or_default();
+            let new: Vec<String> = self
+                .page_loaders
+                .iter()
+                .filter(|l| !before.contains(l))
+                .filter(|l| {
+                    self.detail_game()
+                        .and_then(|g| g.dll_override(l).cloned())
+                        .is_none()
+                })
+                .map(|l| format!("{}.dll", l))
+                .collect();
+            if !new.is_empty() {
+                extra = format!(
+                    " — it brings {}: tick it under Mod loaders so Wine loads it",
+                    new.join(", ")
+                );
+            }
+            let n = self.page_rows().len();
+            if self.page_sel >= n {
+                self.page_sel = n.saturating_sub(1);
+            }
+            if !self
+                .page_rows()
+                .get(self.page_sel)
+                .is_some_and(PageRow::selectable)
+            {
+                self.page_step(false);
+            }
+        }
+        match result {
+            Ok(msg) => self.toast(msg + &extra, false),
+            Err(e) => self.error("The mod change didn't finish", e),
+        }
+    }
+
+    /// Uninstalls mod `index` of a game (after the confirmation).
+    pub fn remove_mod(&mut self, game_id: &str, index: usize) {
+        let name = self
+            .page_mods
+            .mods
+            .get(index)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| "the mod".into());
+        self.mod_job(game_id, format!("Removing {}", name), move |s| {
+            s.remove(index)?;
+            Ok(format!("Removed {}; the game's own files are back", name))
+        });
     }
 
     /// The winetricks runtime picker.

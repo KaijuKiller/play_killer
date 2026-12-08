@@ -1540,7 +1540,12 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
             Span::raw(truncate_left(&g.prefix.display().to_string(), pw)),
         ]));
     }
-    if let Some(l) = app.tool_runs.get(&g.id) {
+    if let Some((_, l)) = app.mod_job.as_ref().filter(|(id, _)| *id == g.id) {
+        head.push(Line::from(Span::styled(
+            format!("● working: {}…", l),
+            Style::new().fg(t.ok),
+        )));
+    } else if let Some(l) = app.tool_runs.get(&g.id) {
         head.push(Line::from(Span::styled(
             format!(
                 "● running: {}  (Ctrl+K or Stop on the game page stops it)",
@@ -1677,6 +1682,61 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
                     dim,
                 ),
             ],
+            PageRow::ModRoot => {
+                let root = app.mod_root(&g);
+                vec![
+                    Span::styled(format!("{:<13}", "Install into"), dim),
+                    Span::raw(truncate_left(
+                        &root
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_else(|| "not found — choose a folder".into()),
+                        (r.width as usize).saturating_sub(18),
+                    )),
+                ]
+            }
+            PageRow::Mod(i) => match app.page_mods.mods.get(*i) {
+                Some(m) => {
+                    let over = app.page_mods.overridden(*i);
+                    let mut v = vec![
+                        Span::styled(
+                            if m.enabled { "[x] " } else { "[ ] " },
+                            Style::new().fg(if m.enabled { t.accent } else { t.dim }),
+                        ),
+                        Span::styled(
+                            m.name.clone(),
+                            Style::new().fg(if m.enabled { t.white } else { t.dim }),
+                        ),
+                        Span::styled(
+                            format!(
+                                "  {} file{} · {}",
+                                m.files.len(),
+                                if m.files.len() == 1 { "" } else { "s" },
+                                m.source
+                            ),
+                            dim,
+                        ),
+                    ];
+                    if m.enabled && over > 0 {
+                        v.push(Span::styled(
+                            format!("  · {} replaced by mods below", over),
+                            Style::new().fg(t.bright),
+                        ));
+                    }
+                    v
+                }
+                None => vec![],
+            },
+            PageRow::AddModArchive => vec![
+                Span::styled("+ Install mod from archive…", add),
+                Span::styled(
+                    "  .zip, .7z, .tar.gz — e.g. a download from a mod site",
+                    dim,
+                ),
+            ],
+            PageRow::AddModFolder => vec![
+                Span::styled("+ Install mod from a folder…", add),
+                Span::styled("  an unpacked mod (use this for .rar files)", dim),
+            ],
             PageRow::Loader(name) => {
                 let on = g
                     .dll_override(name)
@@ -1722,7 +1782,7 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
     }
 
     let help = if mods {
-        "Mods that replace a Windows DLL (dinput8, winhttp, version, dxgi…) only run when Wine loads the game's copy: tick them under Mod loaders. Launch options become extra Play buttons."
+        "Installed mods: Enter switches one on/off, E moves, renames or removes it; later mods win when files clash. Mods that replace a Windows DLL (dinput8, winhttp, version, dxgi…) only run when ticked under Mod loaders. Launch options become extra Play buttons."
     } else {
         "These apply to every launch of this game, its launch options and the programs run in its prefix. The game's log lists them."
     };
@@ -3476,6 +3536,12 @@ pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
         Modal::PresetPick { entries, .. } => {
             centered(area, 56, entries.len() as u16 * if ten { 2 } else { 1 } + 5)
         }
+        Modal::ModInstall { staged, .. } => centered(
+            area,
+            88,
+            (15 + u16::from(staged.wrapper.is_some()) * 3 + u16::from(staged.fomod) * 4)
+                .min(area.height.saturating_sub(2)),
+        ),
         Modal::Runtimes { .. } => centered(
             area,
             72,
@@ -3752,6 +3818,11 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                         gamecfg::PageRow::Launch(i) => g
                             .and_then(|g| g.launch_options.get(*i))
                             .map(|o| format!("the launch option \"{}\"", o.name)),
+                        gamecfg::PageRow::Mod(i) => app
+                            .page_mods
+                            .mods
+                            .get(*i)
+                            .map(|m| format!("the mod \"{}\" (later mods win when files clash)", m.name)),
                         _ => None,
                     };
                     (
@@ -3766,6 +3837,13 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                         a.tag,
                         a.arch().long_label(),
                         crate::runners::Arch::host().long_label()
+                    ),
+                ),
+                ConfirmKind::RemoveMod { name, .. } => (
+                    " Remove mod ".to_string(),
+                    format!(
+                        "Uninstall \"{}\"? Its files leave the game folder and the game's own files it replaced come back.",
+                        name
                     ),
                 ),
                 ConfirmKind::DeleteRunner { name, root, games } => (
@@ -4059,6 +4137,76 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 help,
             );
         }
+        Modal::ModInstall {
+            game_id,
+            staged,
+            strip,
+            sel,
+        } => {
+            let block =
+                panel(&t, " Install mod ".into()).style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 2,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let [txt, btn] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
+            let dim = Style::new().fg(t.dim);
+            let label = |s: &str| Span::styled(format!("{:<10}", s), dim);
+            let w = (txt.width as usize).saturating_sub(11);
+            let root = app
+                .library
+                .get(&game_id)
+                .and_then(|g| app.mod_root(g))
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            let skip = staged.wrapper.is_some() && strip;
+            let shown = if skip { &staged.inside } else { &staged.top };
+            let mut contents = shown.iter().take(8).cloned().collect::<Vec<_>>().join("  ");
+            if shown.len() > 8 {
+                contents += &format!("  +{} more", shown.len() - 8);
+            }
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    staged.name.clone(),
+                    Style::new().fg(t.accent).add_modifier(BOLD),
+                )),
+                Line::from(vec![
+                    label("From"),
+                    Span::raw(truncate_left(&staged.source, w)),
+                ]),
+                Line::from(vec![label("Files"), Span::raw(format!("{}", staged.files))]),
+                Line::from(vec![label("Into"), Span::raw(truncate_left(&root, w))]),
+                Line::from(vec![label("Adds"), Span::raw(truncate_left(&contents, w))]),
+            ];
+            if let Some(wr) = &staged.wrapper {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    if strip {
+                        format!("Everything is inside one folder, \"{}\"; its contents go straight into the game folder.", wr)
+                    } else {
+                        format!("The folder \"{}\" itself is copied into the game folder.", wr)
+                    },
+                    dim,
+                )));
+            }
+            if staged.fomod {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    "This mod has an installer with options (FOMOD), which play_killer can't run: everything is copied as is. Check the mod's page for which folders to use, or install it from a folder you've picked them into.",
+                    Style::new().fg(t.bright),
+                )));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Files it replaces are backed up and come back when you switch it off or remove it.",
+                dim,
+            )));
+            rw(f, Paragraph::new(lines).wrap(Wrap { trim: true }), txt);
+            let labels = App::mod_install_buttons(&staged, strip);
+            modal_buttons(f, app, btn, &labels, Some(sel));
+        }
         Modal::Runtimes { checked, sel, .. } => {
             let block =
                 panel(&t, " Install runtimes ".into()).style(Style::new().bg(t.surface).fg(t.fg));
@@ -4187,6 +4335,13 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 PickTarget::Game(gamecfg::GamePick::LaunchOption(_)) => {
                     "Choose the program for the new launch option"
                 }
+                PickTarget::Game(gamecfg::GamePick::ModArchive(_)) => "Choose a mod archive",
+                PickTarget::Game(gamecfg::GamePick::ModFolder(_)) => {
+                    "Choose the mod's folder (press . to use the current folder)"
+                }
+                PickTarget::Game(gamecfg::GamePick::ModRoot(_)) => {
+                    "Choose where mods go (press . to use the current folder)"
+                }
             };
             let block = panel(&t, format!(" {} ", what)).style(Style::new().bg(t.surface).fg(t.fg));
             let inner = block.inner(rect).inner(Margin {
@@ -4260,8 +4415,23 @@ fn wrapped_lines(text: &str, width: usize) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The screen as plain text.
+    pub(crate) fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
+    }
 
     #[test]
     fn controls_screen_shows_both_trackpads() {
@@ -4503,8 +4673,58 @@ mod tests {
         shot(&mut app, "gameopts", 150, 40);
         app.open_page(Screen::Mods);
         app.page_loaders = vec!["dinput8".into(), "dxgi".into()];
-        app.page_sel = 9;
+        let file = |d: &str| crate::mods::ModFile {
+            src: d.into(),
+            dst: d.into(),
+        };
+        app.page_mods.mods = vec![
+            crate::mods::Mod {
+                id: "a".into(),
+                name: "HD Texture Pack".into(),
+                source: "HD Texture Pack-1204-2-1-1712345678.7z".into(),
+                enabled: true,
+                files: (0..214).map(|i| file(&format!("Data/t{i}.dds"))).collect(),
+                ..Default::default()
+            },
+            crate::mods::Mod {
+                id: "b".into(),
+                name: "Ultrawide Fix".into(),
+                source: "UltrawideFix.zip".into(),
+                enabled: true,
+                files: vec![file("dinput8.dll"), file("scripts/UltrawideFix.asi")],
+                ..Default::default()
+            },
+            crate::mods::Mod {
+                id: "c".into(),
+                name: "Old UI".into(),
+                source: "Old UI".into(),
+                enabled: false,
+                files: vec![file("Data/ui.pak")],
+                ..Default::default()
+            },
+        ];
+        app.page_mods.root = Some("/games/Arcadia".into());
+        app.page_sel = 5;
         shot(&mut app, "mods", 150, 40);
+        app.modal = Some(Modal::ModInstall {
+            game_id: id.clone(),
+            staged: crate::mods::Staged {
+                id: "s".into(),
+                name: "Better Lighting".into(),
+                source: "Better Lighting-3321-1-4-1716000000.zip".into(),
+                files: 37,
+                top: vec!["Better Lighting/".into()],
+                wrapper: Some("Better Lighting".into()),
+                inside: vec!["Data/".into(), "dxgi.dll".into(), "reshade-shaders/".into()],
+                strip_default: true,
+                fomod: false,
+            },
+            strip: true,
+            sel: 0,
+        });
+        shot(&mut app, "mod-install", 150, 40);
+        app.modal = None;
+        app.page_mods = Default::default();
         app.modal = Some(Modal::Runtimes {
             id: id.clone(),
             checked: (0..crate::gamecfg::RUNTIMES.len())
