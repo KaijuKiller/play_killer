@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0]
 
 - **Proton options** (Wine options for Wine games) on every game page: winecfg, runtimes through
   winetricks, the prefix folder, per-game environment variables and DLL overrides.
