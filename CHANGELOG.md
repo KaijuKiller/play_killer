@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.8.0]
 
 - **Install mods** from `.zip`, `.7z`, `.tar.gz`/`.tar.xz`/`.tar` archives or unpacked folders on
   a game's Mods page. A popup shows what the mod adds and skips a single wrapping folder.
