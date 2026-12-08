@@ -2,6 +2,16 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Proton options** (Wine options for Wine games) on every game page: winecfg, runtimes through
+  winetricks, the prefix folder, per-game environment variables and DLL overrides.
+- **Mods** on every game page: open the game folder, run any program in the game's prefix, extra
+  launch options shown as Play buttons, and one-click switches for the mod-loader DLLs found
+  next to the game (dinput8, winhttp, version, dxgi…), which Wine otherwise ignores.
+- The game page's buttons sit in two columns when there's room.
+- Tools run in a prefix log to `<game>-tools.log`, don't count as playtime, and Ctrl+K stops them.
+
 ## [0.6.0]
 
 - New look: a top bar with the program badge, square borders, uppercase section headers, and a

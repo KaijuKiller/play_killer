@@ -13,6 +13,7 @@ mod controller;
 mod controls;
 mod diagnose;
 mod downloads;
+mod gamecfg;
 mod images;
 mod library;
 mod mapper;

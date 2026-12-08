@@ -409,7 +409,7 @@ pub fn build_command(
             let mut c = Command::new(runner.join("proton"));
             c.arg(if direct { "runinprefix" } else { "run" });
             c.env("STEAM_COMPAT_DATA_PATH", prefix);
-            if let Some(dir) = exe.parent() {
+            if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
                 c.env("STEAM_COMPAT_INSTALL_PATH", dir);
             }
             c.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_client_dir(paths));

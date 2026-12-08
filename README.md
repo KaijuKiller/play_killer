@@ -19,7 +19,8 @@ It never connects to a game store: you add your own installers and executables.
   Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
 - **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
   An installer runs in its own prefix. When it finishes, play_killer scans the prefix and asks which installed `.exe` the Play button should launch.
-- **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button and an **Uninstall** button.
+- **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, the controller profile, the last log and **Uninstall**.
+- **Proton options & Mods** per game: environment variables, DLL overrides, winecfg, runtimes through winetricks, extra launch options, running other programs in the game's prefix, and one-click switches for mod loaders (see below).
   Uninstall can also delete the prefix, but only for prefixes play_killer created. With SteamGridDB enabled there's also a **Customize Cover** button.
 - **⚙ Options** (the red gear button, top right):
   - Default UI: Desktop / 10-foot. **F2** (or the controller's Back/Select button) switches between them any time.
@@ -112,6 +113,8 @@ SDL reads Valve and Sony controllers directly through hidraw. That's how touchpa
 | Customize cover | C | Customize Cover | — |
 | Switch tabs / categories | ← → / [ ] | click tab or side menu heading | LB / RB |
 | Show / hide side menu (desktop) | F3, Ctrl+B | ◂ / ☰ in the top bar | — |
+| Game page: Proton options / Mods | [ ] | the buttons | LB / RB |
+| Stop an installer or tool | Ctrl+K | Stop on the game page | — |
 | Toggle 10-foot / desktop | F2, Ctrl+T | — | Back / Select |
 | Quick play (launch selected game) | F9 | — | (bind one, e.g. a rear paddle) |
 | Quit | Q, Ctrl+C | — | — |
@@ -209,6 +212,29 @@ The **Installed** tab lists every Wine and Proton build play_killer can use: sys
 - Only builds directly inside a known runner folder can be removed: play_killer's own, Steam's `compatibilitytools.d`, Lutris or Heroic. A symlinked build only loses its link.
 - System Wine (remove it with pacman) and Valve's Steam-managed Proton (uninstall it in Steam) are shown but locked.
 - A build that a running game or installer is using can't be removed until it stops.
+
+## Proton options & Mods (on each game's page)
+
+Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller) switch between them. Everything here applies to that game only.
+
+![A game's Proton options: tools, environment variables and DLL overrides](docs/screenshots/gameopts.png)
+
+**Proton options** (called **Wine options** for games that use plain Wine):
+- **Run winecfg**: Wine's own settings for the game's prefix (Windows version, per-DLL overrides, drives, audio).
+- **Install runtimes…**: tick Visual C++ runtimes, `d3dcompiler_47`, `d3dx9`, XACT, .NET, XNA, PhysX or the core fonts and play_killer installs them into the prefix with [winetricks](https://github.com/Winetricks/winetricks) (it must be installed: `sudo pacman -S winetricks`). A Proton prefix has to exist first, so start the game or winecfg once.
+- **Open prefix folder**: the prefix's `drive_c` in your file manager.
+- **Environment variables**: `NAME=value` pairs added to every launch, e.g. `DXVK_ASYNC=1`, `PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WOW64=0`.
+- **DLL overrides**: which copy of a DLL Wine loads: the game's, Wine's, either first, or none (`WINEDLLOVERRIDES`). ←→ changes the mode.
+
+![A game's Mods page: launch options and the mod-loader DLLs found next to the game](docs/screenshots/mods.png)
+
+**Mods**:
+- **Open game folder**, where most mods are copied to.
+- **Run a program in this prefix…**: a mod manager, patcher or a mod's installer, with the game's Wine/Proton build, prefix and settings.
+- **Launch options**: other programs that start the game, such as a script extender's loader. Each one becomes an extra ▶ button under PLAY and counts towards playtime. E (X on a controller) renames one, changes its arguments or removes it.
+- **Mod loaders**: many mods (ASI Loader, BepInEx, ReShade, ENB, script extenders…) work by putting a DLL such as `dinput8.dll`, `winhttp.dll`, `version.dll` or `dxgi.dll` next to the game. Wine loads its own copy of those instead, so the mod silently does nothing. play_killer lists the ones it finds next to the game: tick one to load the game's copy.
+
+Tools started here (winecfg, winetricks, other programs) log to `<game>-tools.log`, don't count as playtime, and can be stopped with **Stop** on the game page or **Ctrl+K**. Every game log lists the variables and overrides that were used.
 
 ## Troubleshooting launches
 

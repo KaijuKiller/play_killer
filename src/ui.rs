@@ -4,6 +4,7 @@ use crate::app::*;
 use crate::config::DisplayStyle;
 use crate::controls::{self, Bind, KEY_SLOTS};
 use crate::downloads::{self, Job, Stage, SOURCES};
+use crate::gamecfg::{self, PageRow};
 use crate::images::Placement;
 use crate::library;
 use crate::sgdb::ImageKind;
@@ -50,6 +51,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Proton => draw_proton(f, app, body),
         Screen::Covers => draw_covers(f, app, body),
         Screen::Controls => draw_controls(f, app, body),
+        Screen::GameOpts | Screen::Mods => draw_game_page(f, app, body),
     }
     draw_footer(f, app, footer);
 
@@ -375,6 +377,20 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
         Screen::Proton => ("Wine & Proton".into(), String::new()),
         Screen::Covers => ("Customize cover".into(), String::new()),
         Screen::Controls => ("Options › Controls".into(), String::new()),
+        Screen::GameOpts => (
+            app.detail_game()
+                .map(|g| format!("{} options", gamecfg::runner_word(g.runner_kind)))
+                .unwrap_or_default(),
+            app.detail_game()
+                .map(|g| g.name.clone())
+                .unwrap_or_default(),
+        ),
+        Screen::Mods => (
+            "Mods".into(),
+            app.detail_game()
+                .map(|g| g.name.clone())
+                .unwrap_or_default(),
+        ),
     };
     let mut spans = vec![
         Span::styled(
@@ -559,6 +575,9 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("[ ]", "Move"),
             ("Esc", "Back"),
         ],
+        (Some(Modal::Runtimes { .. }), _) => {
+            vec![("↑↓", "Move"), ("Enter/Space", "Tick"), ("Esc", "Cancel")]
+        }
         (Some(_), _) => vec![("←→", "Choose"), ("Enter", "Confirm"), ("Esc", "Cancel")],
         (None, Screen::Library) if !ten && app.side_focus && app.sidebar_shown() => vec![
             ("↑↓", "Move"),
@@ -595,12 +614,14 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("(A)", "Select"),
             ("(B)", "Back"),
             ("(X)", "Edit"),
+            ("(LB)/(RB)", "Options/Mods"),
             ("(Back)", "Desktop UI"),
         ],
         (None, Screen::Details) => vec![
-            ("↑↓", "Buttons"),
+            ("↑↓←→", "Buttons"),
             ("Enter", "Press"),
             ("E", "Edit"),
+            ("[ ]", "Options/Mods"),
             ("C", "Cover"),
             ("Esc", "Back"),
             ("F2", "10-foot UI"),
@@ -665,6 +686,21 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("←→", "Adjust setting"),
             ("Esc", "Back"),
         ],
+        (None, Screen::GameOpts | Screen::Mods) if ten => vec![
+            ("(A)", "Select"),
+            ("(X)", "Edit/Remove"),
+            ("(LB)/(RB)", "Options/Mods"),
+            ("(B)", "Back"),
+        ],
+        (None, Screen::GameOpts | Screen::Mods) => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Select"),
+            ("E", "Edit/Remove"),
+            ("Del/X", "Remove"),
+            ("←→", "DLL mode"),
+            ("[ ]", "Options/Mods"),
+            ("Esc", "Back"),
+        ],
         (None, Screen::Covers) => vec![
             ("↑↓", "Move"),
             ("Enter", "Choose"),
@@ -683,6 +719,8 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
         (None, Screen::Proton) => "proton",
         (None, Screen::Covers) => "cover",
         (None, Screen::Controls) => "controls",
+        (None, Screen::GameOpts) => "options",
+        (None, Screen::Mods) => "mods",
     };
     let mut spans = vec![Span::styled(
         format!("[{}] ", place),
@@ -1282,7 +1320,12 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
     let play_h: u16 = if ten { 5 } else { 3 };
     let small_h: u16 = 3;
     let gap: u16 = if ten { 1 } else { 0 };
-    let buttons_h = play_h + (btns.len() as u16 - 1) * (small_h + gap) + gap + 1;
+    // Play on its own row; the other buttons in two columns when there's room.
+    let bw = (if ten { 42 } else { 28 }).min(info.width);
+    let cols: usize = if info.width >= bw * 2 + 2 { 2 } else { 1 };
+    app.detail_cols = cols;
+    let small_rows = (btns.len() - 1).div_ceil(cols) as u16;
+    let buttons_h = play_h + small_rows * (small_h + gap) + gap + 1;
     let [text_area, btn_area] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(buttons_h)]).areas(info);
 
@@ -1359,24 +1402,67 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
         text_area,
     );
 
-    let bw = (if ten { 42 } else { 28 }).min(btn_area.width);
-    let mut y = btn_area.y + 1;
     let running = app.running.contains_key(&g.id);
+    let tool = app.tool_runs.get(&g.id).cloned();
+    let word = gamecfg::runner_word(g.runner_kind);
     for (i, h) in btns.iter().enumerate() {
-        let hgt = if i == 0 { play_h } else { small_h };
+        let (x, y, w, hgt) = if i == 0 {
+            (btn_area.x, btn_area.y + 1, bw, play_h)
+        } else {
+            let p = i - 1;
+            let (row, col) = ((p / cols) as u16, (p % cols) as u16);
+            (
+                btn_area.x + col * (bw + 2),
+                btn_area.y + 1 + play_h + gap + row * (small_h + gap),
+                bw,
+                small_h,
+            )
+        };
         if y + hgt > btn_area.bottom() {
-            break;
+            continue;
         }
-        let rect = Rect::new(btn_area.x, y, bw, hgt);
+        let rect = Rect::new(x, y, w, hgt);
         let focused = app.detail_sel == i && app.modal.is_none();
+        let owned: String;
         let (text, style) = match h {
             Hit::Play => (
-                if running { "■  STOP" } else { "▶  PLAY" },
+                match (&tool, running) {
+                    (Some(l), _) => {
+                        owned = truncate(&format!("■  STOP {}", l), w as usize - 4);
+                        owned.as_str()
+                    }
+                    (None, true) => "■  STOP",
+                    (None, false) => "▶  PLAY",
+                },
                 Style::new()
                     .bg(if running { t.ok } else { t.accent })
                     .fg(t.accent_fg)
                     .add_modifier(BOLD),
             ),
+            Hit::LaunchOpt(k) => {
+                owned = truncate(
+                    &format!(
+                        "▶  {}",
+                        g.launch_options
+                            .get(*k)
+                            .map(|o| o.name.as_str())
+                            .unwrap_or("")
+                    ),
+                    w as usize - 4,
+                );
+                (
+                    owned.as_str(),
+                    Style::new().bg(t.bg).fg(t.accent).add_modifier(BOLD),
+                )
+            }
+            Hit::GameOpts => {
+                owned = format!("⚙  {} options", word);
+                (
+                    owned.as_str(),
+                    Style::new().bg(t.bg).fg(t.fg).add_modifier(BOLD),
+                )
+            }
+            Hit::Mods => ("✚  Mods", Style::new().bg(t.bg).fg(t.fg).add_modifier(BOLD)),
             Hit::Uninstall => (
                 "✖  Uninstall",
                 Style::new().bg(t.bg).fg(t.danger).add_modifier(BOLD),
@@ -1397,8 +1483,254 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
         };
         button_block(f, rect, text, style, focused, &t);
         app.hits.push((rect, *h));
-        y += hgt + gap;
     }
+}
+
+// ------------------------------------------------------------------ proton options / mods
+
+fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
+    let Some(g) = app.detail_game().cloned() else {
+        return;
+    };
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let mods = app.screen == Screen::Mods;
+    let w = body.width.min(if ten { 130 } else { 110 });
+    let rect = Rect::new(body.x + (body.width - w) / 2, body.y, w, body.height);
+    let title = if mods {
+        " Mods ".to_string()
+    } else {
+        format!(" {} options ", gamecfg::runner_word(g.runner_kind))
+    };
+    let block = panel(&t, title);
+    let inner = block.inner(rect).inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    });
+    rw(f, block, rect);
+
+    // What these settings apply to.
+    let pw = (inner.width as usize).saturating_sub(14);
+    let label = |s: &str| Span::styled(format!("{:<13}", s), Style::new().fg(t.dim));
+    let mut head = vec![Line::from(Span::styled(
+        g.name.clone(),
+        Style::new().fg(t.accent).add_modifier(BOLD),
+    ))];
+    if mods {
+        head.push(Line::from(vec![
+            label("Game folder"),
+            Span::raw(truncate_left(
+                &gamecfg::game_dir(&g)
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_else(|| "not found".into()),
+                pw,
+            )),
+        ]));
+    } else {
+        head.push(Line::from(vec![
+            label("Runner"),
+            Span::raw(format!(
+                "{} ({})",
+                app.runner_name(&g.runner),
+                g.runner_kind.label()
+            )),
+        ]));
+        head.push(Line::from(vec![
+            label("Prefix"),
+            Span::raw(truncate_left(&g.prefix.display().to_string(), pw)),
+        ]));
+    }
+    if let Some(l) = app.tool_runs.get(&g.id) {
+        head.push(Line::from(Span::styled(
+            format!(
+                "● running: {}  (Ctrl+K or Stop on the game page stops it)",
+                l
+            ),
+            Style::new().fg(t.ok),
+        )));
+    } else if app.running.contains_key(&g.id) {
+        head.push(Line::from(Span::styled(
+            "● the game is running — changes apply the next time it starts",
+            Style::new().fg(t.ok),
+        )));
+    }
+    let head_h = head.len() as u16 + 1;
+    let [head_area, list_area, help_area] = Layout::vertical([
+        Constraint::Length(head_h),
+        Constraint::Min(3),
+        Constraint::Length(3),
+    ])
+    .areas(inner);
+    rw(f, Paragraph::new(head), head_area);
+
+    let rows = app.page_rows();
+    let rh: u16 = if ten { 2 } else { 1 };
+    let vis = (list_area.height / rh).max(1) as usize;
+    let sel = app.page_sel.min(rows.len().saturating_sub(1));
+    let mut start = if sel >= vis { sel + 1 - vis } else { 0 };
+    // Keep a section's header in view with its first row.
+    if start > 0 && start == sel && matches!(rows.get(sel - 1), Some(PageRow::Section(_))) {
+        start -= 1;
+    }
+    let dim = Style::new().fg(t.dim);
+    let add = Style::new().fg(t.accent).add_modifier(BOLD);
+    for (k, row) in rows.iter().enumerate().skip(start).take(vis) {
+        let r = Rect::new(
+            list_area.x,
+            list_area.y + (k - start) as u16 * rh,
+            list_area.width,
+            rh,
+        );
+        if let PageRow::Section(name) = row {
+            let sr = Rect::new(r.x, r.y + rh - 1, r.width, 1);
+            section(
+                f,
+                sr,
+                &name.to_uppercase(),
+                "",
+                Style::new().bg(t.dark).fg(t.white),
+                &t,
+            );
+            continue;
+        }
+        let spans: Vec<Span<'static>> = match row {
+            PageRow::Section(_) => vec![],
+            PageRow::Info(s) => vec![Span::styled(s.clone(), dim.add_modifier(Modifier::ITALIC))],
+            PageRow::Winecfg => vec![
+                Span::raw("Run winecfg"),
+                Span::styled(
+                    "  Wine's settings: Windows version, libraries, drives, audio",
+                    dim,
+                ),
+            ],
+            PageRow::Runtimes => vec![
+                Span::raw("Install runtimes…"),
+                Span::styled("  Visual C++, DirectX, .NET… with winetricks", dim),
+            ],
+            PageRow::OpenPrefix => vec![
+                Span::raw("Open prefix folder"),
+                Span::styled("  the prefix's drive C: in your file manager", dim),
+            ],
+            PageRow::Env(i) => match g.env.get(*i) {
+                Some(e) => vec![
+                    Span::styled(e.key.clone(), Style::new().fg(t.white)),
+                    Span::styled("=", dim),
+                    Span::raw(e.value.clone()),
+                ],
+                None => vec![],
+            },
+            PageRow::AddEnv => vec![
+                Span::styled("+ Add variable…", add),
+                Span::styled("  e.g. DXVK_ASYNC=1, PROTON_ENABLE_WAYLAND=1", dim),
+            ],
+            PageRow::Dll(i) => match g.dll_overrides.get(*i) {
+                Some(o) => vec![
+                    Span::styled(format!("{}.dll", o.name), Style::new().fg(t.white)),
+                    Span::styled("  → ", dim),
+                    Span::raw(o.mode.label()),
+                    Span::styled("  (←→ change)", dim),
+                ],
+                None => vec![],
+            },
+            PageRow::AddDll => vec![
+                Span::styled("+ Add override…", add),
+                Span::styled("  load a DLL from the game's folder instead of Wine's", dim),
+            ],
+            PageRow::OpenGame => vec![
+                Span::raw("Open game folder"),
+                Span::styled("  where most mods are copied to", dim),
+            ],
+            PageRow::RunExe => vec![
+                Span::raw("Run a program in this prefix…"),
+                Span::styled("  a mod manager, patcher or mod installer", dim),
+            ],
+            PageRow::Launch(i) => match g.launch_options.get(*i) {
+                Some(o) => {
+                    let file = o
+                        .exe
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    vec![
+                        Span::styled("▶ ", Style::new().fg(t.accent)),
+                        Span::styled(o.name.clone(), Style::new().fg(t.white)),
+                        Span::styled(
+                            format!(
+                                "  {}{}",
+                                file,
+                                if o.args.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" {}", o.args)
+                                }
+                            ),
+                            dim,
+                        ),
+                    ]
+                }
+                None => vec![],
+            },
+            PageRow::AddLaunch => vec![
+                Span::styled("+ Add launch option…", add),
+                Span::styled(
+                    "  e.g. a script extender's loader; shown as a Play button",
+                    dim,
+                ),
+            ],
+            PageRow::Loader(name) => {
+                let on = g
+                    .dll_override(name)
+                    .map(|o| {
+                        !matches!(
+                            o.mode,
+                            library::DllMode::Builtin | library::DllMode::Disabled
+                        )
+                    })
+                    .unwrap_or(false);
+                vec![
+                    Span::styled(
+                        if on { "[x] " } else { "[ ] " },
+                        Style::new().fg(if on { t.accent } else { t.dim }),
+                    ),
+                    Span::styled(format!("{}.dll", name), Style::new().fg(t.white)),
+                    Span::styled(
+                        if on {
+                            "  the game's copy is loaded (the mod runs)"
+                        } else {
+                            "  Wine loads its own copy — tick to load the mod"
+                        },
+                        dim,
+                    ),
+                ]
+            }
+        };
+        let is_sel = k == sel && app.modal.is_none() && row.selectable();
+        let style = if is_sel {
+            Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.fg)
+        };
+        let mut line = vec![Span::styled(
+            if is_sel { "▶ " } else { "  " },
+            Style::new().fg(t.accent),
+        )];
+        line.extend(spans);
+        rw(f, Paragraph::new(Line::from(line)).style(style), r);
+        if row.selectable() {
+            app.hits.push((r, Hit::PageRow(k)));
+        }
+    }
+
+    let help = if mods {
+        "Mods that replace a Windows DLL (dinput8, winhttp, version, dxgi…) only run when Wine loads the game's copy: tick them under Mod loaders. Launch options become extra Play buttons."
+    } else {
+        "These apply to every launch of this game, its launch options and the programs run in its prefix. The game's log lists them."
+    };
+    rw(
+        f,
+        Paragraph::new(Span::styled(help, Style::new().fg(t.dim))).wrap(Wrap { trim: true }),
+        help_area,
+    );
 }
 
 // ------------------------------------------------------------------ add / edit form
@@ -3144,6 +3476,12 @@ pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
         Modal::PresetPick { entries, .. } => {
             centered(area, 56, entries.len() as u16 * if ten { 2 } else { 1 } + 5)
         }
+        Modal::Runtimes { .. } => centered(
+            area,
+            72,
+            ((gamecfg::RUNTIMES.len() as u16 + 1) * if ten { 2 } else { 1 } + 7)
+                .min(area.height.saturating_sub(4)),
+        ),
         Modal::Categories { .. } => centered(
             area,
             60,
@@ -3402,6 +3740,25 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                     " Delete category ".to_string(),
                     format!("Delete the category \"{}\"? Its games stay in your library.", name),
                 ),
+                ConfirmKind::PageEntry(row) => {
+                    let g = app.detail_game();
+                    let what = match row {
+                        gamecfg::PageRow::Env(i) => g
+                            .and_then(|g| g.env.get(*i))
+                            .map(|e| format!("the variable {}", e.key)),
+                        gamecfg::PageRow::Dll(i) => g
+                            .and_then(|g| g.dll_overrides.get(*i))
+                            .map(|o| format!("the override for {}.dll", o.name)),
+                        gamecfg::PageRow::Launch(i) => g
+                            .and_then(|g| g.launch_options.get(*i))
+                            .map(|o| format!("the launch option \"{}\"", o.name)),
+                        _ => None,
+                    };
+                    (
+                        " Change entry ".to_string(),
+                        format!("What should happen to {}?", what.unwrap_or_else(|| "this entry".into())),
+                    )
+                }
                 ConfirmKind::DownloadForeign(a) => (
                     " Different CPU ".to_string(),
                     format!(
@@ -3702,6 +4059,54 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 help,
             );
         }
+        Modal::Runtimes { checked, sel, .. } => {
+            let block =
+                panel(&t, " Install runtimes ".into()).style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            f.render_widget(block, rect);
+            let [list_area, _, help] = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(2),
+            ])
+            .areas(inner);
+            let mut items: Vec<Line<'static>> = gamecfg::RUNTIMES
+                .iter()
+                .zip(checked.iter())
+                .map(|((verb, what), on)| {
+                    Line::from(vec![
+                        Span::styled(
+                            if *on { "[x] " } else { "[ ] " },
+                            Style::new().fg(if *on { t.accent } else { t.dim }),
+                        ),
+                        Span::raw(what.to_string()),
+                        Span::styled(format!("  {}", verb), Style::new().fg(t.dim)),
+                    ])
+                })
+                .collect();
+            let n = checked.iter().filter(|c| **c).count();
+            items.push(Line::from(Span::styled(
+                if n == 0 {
+                    "Install (tick some first)".to_string()
+                } else {
+                    format!("Install {} with winetricks", n)
+                },
+                Style::new().fg(t.accent).add_modifier(BOLD),
+            )));
+            draw_list(f, app, list_area, &items, sel, true);
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    "Only install what a game or mod asks for. Runs in the background; the game page shows it as running.",
+                    Style::new().fg(t.dim),
+                ))
+                .wrap(Wrap { trim: true }),
+                help,
+            );
+        }
         Modal::PresetPick { entries, sel } => {
             let block =
                 panel(&t, " Control presets ".into()).style(Style::new().bg(t.surface).fg(t.fg));
@@ -3776,6 +4181,12 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                     "Choose a prefix folder (press . to use the current folder)"
                 }
                 PickTarget::InstalledExe(_) => "Choose the installed game's executable",
+                PickTarget::Game(gamecfg::GamePick::RunExe(_)) => {
+                    "Choose a program to run in the game's prefix"
+                }
+                PickTarget::Game(gamecfg::GamePick::LaunchOption(_)) => {
+                    "Choose the program for the new launch option"
+                }
             };
             let block = panel(&t, format!(" {} ", what)).style(Style::new().bg(t.surface).fg(t.fg));
             let inner = block.inner(rect).inner(Margin {
@@ -4062,6 +4473,52 @@ mod tests {
             page("details", &screen_html(&mut app, 150, 40)),
         )
         .unwrap();
+        // Proton options and Mods, with a launch option, variables and overrides set
+        let id = app.detail_id.clone();
+        if let Some(g) = app.library.get_mut(&id) {
+            g.runner_kind = crate::runners::RunnerKind::Proton;
+            g.exe = "/games/Arcadia/Arcadia.exe".into();
+            g.prefix = "/home/you/.local/share/play_killer/prefixes/arcadia".into();
+            g.env = vec![
+                library::EnvVar {
+                    key: "DXVK_ASYNC".into(),
+                    value: "1".into(),
+                },
+                library::EnvVar {
+                    key: "PROTON_ENABLE_WAYLAND".into(),
+                    value: "1".into(),
+                },
+            ];
+            g.set_dll_override("dinput8", Some(library::DllMode::NativeBuiltin));
+            g.set_dll_override("d3d9", Some(library::DllMode::Builtin));
+            g.launch_options = vec![library::LaunchOption {
+                name: "Arcadia (script extender)".into(),
+                exe: "/games/Arcadia/arcadia_se_loader.exe".into(),
+                args: String::new(),
+            }];
+        }
+        shot(&mut app, "details-mods", 150, 40);
+        app.open_page(Screen::GameOpts);
+        app.page_sel = 6;
+        shot(&mut app, "gameopts", 150, 40);
+        app.open_page(Screen::Mods);
+        app.page_loaders = vec!["dinput8".into(), "dxgi".into()];
+        app.page_sel = 9;
+        shot(&mut app, "mods", 150, 40);
+        app.modal = Some(Modal::Runtimes {
+            id: id.clone(),
+            checked: (0..crate::gamecfg::RUNTIMES.len())
+                .map(|i| i < 2 || i == 4)
+                .collect(),
+            sel: 4,
+        });
+        app.screen = Screen::GameOpts;
+        shot(&mut app, "runtimes", 150, 40);
+        app.modal = None;
+        app.screen = Screen::Details;
+        app.ui_mode = crate::config::UiMode::TenFoot;
+        shot(&mut app, "details-tenfoot", 150, 40);
+        app.ui_mode = crate::config::UiMode::Desktop;
     }
 
     #[test]

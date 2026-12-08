@@ -360,8 +360,11 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
         return v;
     }
 
-    // --- the program to run
-    if !c.exe.exists() {
+    // --- the program to run (a bare name like `winecfg` is one of Wine's own programs)
+    let builtin = c.exe.parent() == Some(Path::new(""));
+    if builtin {
+        // nothing to check: Wine provides it
+    } else if !c.exe.exists() {
         v.push(Problem::err(
             format!("The program file doesn't exist: {}", c.exe.display()),
             "Was it moved, renamed or on a drive that isn't mounted? Press E on the game and pick the file again.",

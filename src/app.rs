@@ -5,6 +5,7 @@ use crate::controller::{PadSignal, PadStatus};
 use crate::controls::{self, Bind, Controls, PadInput, PresetEntry, KEY_SLOTS, PAD_SLOTS};
 use crate::diagnose;
 use crate::downloads::{self, Asset, JobHandle, SOURCES};
+use crate::gamecfg::{GamePick, GameText};
 use crate::images::{Images, Placement};
 use crate::library::{self, Game, Library};
 use crate::mapper::{self, Binding, Frame, GameProfile, Mapper, Out, PadState};
@@ -91,6 +92,12 @@ pub enum Hit {
     SideToggle,
     /// A 10-foot category tab (index into `shelves()`).
     ShelfTab(usize),
+    /// Game page: the Proton/Wine options and Mods buttons, and an extra launch option.
+    GameOpts,
+    Mods,
+    LaunchOpt(usize),
+    /// A row of the Proton options or Mods page.
+    PageRow(usize),
 }
 
 /// Results from background threads.
@@ -190,6 +197,10 @@ pub enum Screen {
     Proton,
     Covers,
     Controls,
+    /// A game's Proton (or Wine) options.
+    GameOpts,
+    /// A game's mod tools.
+    Mods,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +278,7 @@ pub enum PickTarget {
     FormIcon,
     FormPrefix,
     InstalledExe(Box<Game>),
+    Game(GamePick),
 }
 
 #[derive(Debug, Clone)]
@@ -360,6 +372,9 @@ pub enum ConfirmKind {
     },
     /// Downloading a build for a different CPU than this PC.
     DownloadForeign(Box<Asset>),
+    /// What to do with an entry on a game's Proton options / Mods page (the controller's way
+    /// to edit or remove one).
+    PageEntry(crate::gamecfg::PageRow),
     /// Deleting a category label (its games stay). `pick` is the category popup's state.
     DeleteCategory {
         name: String,
@@ -382,6 +397,8 @@ pub enum TextTarget {
         pick: Option<Vec<String>>,
         sel: usize,
     },
+    /// Text typed on a game's Proton options or Mods page.
+    Game(GameText),
 }
 
 #[derive(Debug, Clone)]
@@ -433,6 +450,12 @@ pub enum Modal {
         pick: Option<Vec<String>>,
         sel: usize,
     },
+    /// winetricks runtimes to install into a game's prefix (`checked` per `gamecfg::RUNTIMES`).
+    Runtimes {
+        id: String,
+        checked: Vec<bool>,
+        sel: usize,
+    },
 }
 
 impl Modal {
@@ -450,6 +473,13 @@ impl Modal {
             | ConfirmKind::DeleteCategory { .. }
             | ConfirmKind::DeleteRunner { .. } => vec!["Delete", "Cancel"],
             ConfirmKind::DownloadForeign(_) => vec!["Download anyway", "Cancel"],
+            ConfirmKind::PageEntry(crate::gamecfg::PageRow::Env(_)) => {
+                vec!["Edit", "Remove", "Cancel"]
+            }
+            ConfirmKind::PageEntry(crate::gamecfg::PageRow::Launch(_)) => {
+                vec!["Arguments", "Rename", "Remove", "Cancel"]
+            }
+            ConfirmKind::PageEntry(_) => vec!["Remove", "Cancel"],
         }
     }
 }
@@ -674,7 +704,7 @@ pub fn prefix_init_timeout() -> Duration {
 }
 
 /// Start `cmd` in its own process group (so Stop can end everything it spawns) and report it.
-fn spawn_tracked(
+pub(crate) fn spawn_tracked(
     cmd: &mut std::process::Command,
     id: &str,
     tx: &Sender<AppEvent>,
@@ -830,6 +860,22 @@ pub struct RunInfo {
     pub prefix: PathBuf,
     pub ws: Option<WsKill>,
     pub direct: bool,
+    /// What was started (to start the same thing again).
+    pub run: Run,
+}
+
+/// What to start for a game: the game itself, one of its extra launch options, or a tool in
+/// its prefix (winecfg, a mod manager, a patch…). Tools don't count as playtime.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Run {
+    #[default]
+    Game,
+    Option(usize),
+    Tool {
+        exe: PathBuf,
+        args: String,
+        label: String,
+    },
 }
 
 // ---------------------------------------------------------------- app
@@ -861,6 +907,12 @@ pub struct App {
 
     pub detail_id: String,
     pub detail_sel: usize,
+    /// Columns of the game page's small buttons (set while drawing).
+    pub detail_cols: usize,
+    /// Highlighted row of the Proton options / Mods page.
+    pub page_sel: usize,
+    /// Mod-loader DLLs next to the game shown on the Mods page.
+    pub page_loaders: Vec<String>,
     pub form: Form,
     pub options_sel: usize,
     pub proton: ProtonState,
@@ -891,6 +943,8 @@ pub struct App {
     /// Process groups of running games/installers, for Stop.
     pub pgids: HashMap<String, i32>,
     pub stopping: HashSet<String>,
+    /// Games whose prefix is running a tool (winecfg, winetricks…) rather than the game.
+    pub tool_runs: HashMap<String, String>,
     pub busy: HashMap<String, (String, Instant)>,
     pub installing_id: Option<String>,
     /// Disk usage of installed runners (filled in the background).
@@ -953,6 +1007,9 @@ impl App {
             searching: false,
             detail_id: String::new(),
             detail_sel: 0,
+            detail_cols: 1,
+            page_sel: 0,
+            page_loaders: Vec::new(),
             form: Form::default(),
             options_sel: 0,
             proton: ProtonState {
@@ -983,6 +1040,7 @@ impl App {
             ia32: None,
             pgids: HashMap::new(),
             stopping: HashSet::new(),
+            tool_runs: HashMap::new(),
             busy: HashMap::new(),
             installing_id: None,
             runner_sizes: HashMap::new(),
@@ -1185,12 +1243,26 @@ impl App {
         v
     }
 
+    /// The game page's buttons: Play, the game's launch options, then the smaller ones.
     pub fn detail_buttons(&self) -> Vec<Hit> {
-        let mut v = vec![Hit::Play, Hit::Uninstall, Hit::Profile, Hit::ViewLog];
+        let mut v = vec![Hit::Play];
+        if let Some(g) = self.detail_game() {
+            v.extend((0..g.launch_options.len()).map(Hit::LaunchOpt));
+        }
+        v.extend([Hit::GameOpts, Hit::Mods, Hit::Profile, Hit::ViewLog]);
         if self.settings.steamgriddb {
             v.push(Hit::Cover);
         }
+        v.push(Hit::Uninstall);
         v
+    }
+
+    fn focus_detail(&mut self, h: Hit) {
+        self.detail_sel = self
+            .detail_buttons()
+            .iter()
+            .position(|b| *b == h)
+            .unwrap_or(0);
     }
 
     pub fn option_rows(&self) -> Vec<OptRow> {
@@ -1234,7 +1306,7 @@ impl App {
         self.toast = Some((msg.into(), Instant::now(), error));
     }
 
-    fn error(&mut self, title: &str, text: impl Into<String>) {
+    pub(crate) fn error(&mut self, title: &str, text: impl Into<String>) {
         self.message_scroll = 0;
         self.modal = Some(Modal::Message {
             title: title.into(),
@@ -1249,7 +1321,7 @@ impl App {
         }
     }
 
-    fn save_library(&mut self) {
+    pub(crate) fn save_library(&mut self) {
         self.library.sort();
         if let Err(e) = self.library.save(&self.paths) {
             self.toast(format!("Could not save library: {}", e), true);
@@ -1337,6 +1409,7 @@ impl App {
             Screen::Proton => self.proton_action(a),
             Screen::Covers => self.covers_action(a),
             Screen::Controls => self.controls_action(a),
+            Screen::GameOpts | Screen::Mods => self.page_action(a),
         }
     }
 
@@ -1431,6 +1504,20 @@ impl App {
                 let id = self.detail_id.clone();
                 self.show_log(&id);
             }
+            Hit::GameOpts => {
+                self.focus_detail(h);
+                self.open_page(Screen::GameOpts);
+            }
+            Hit::Mods => {
+                self.focus_detail(h);
+                self.open_page(Screen::Mods);
+            }
+            Hit::LaunchOpt(i) => {
+                self.focus_detail(h);
+                let id = self.detail_id.clone();
+                self.launch_run(&id, Run::Option(i));
+            }
+            Hit::PageRow(i) => self.page_click(i),
             Hit::CtlTab(i) => self.set_ctl_tab(i),
             Hit::IgBar(i) => {
                 self.ig_focus = IgFocus::Bar(i);
@@ -1659,6 +1746,7 @@ impl App {
         match self.screen {
             Screen::Library => {}
             Screen::Details | Screen::Proton => self.screen = Screen::Library,
+            Screen::GameOpts | Screen::Mods => self.page_action(Action::Back),
             Screen::Controls => {
                 self.capture = None;
                 self.screen = self.ctl_return;
@@ -1839,12 +1927,22 @@ impl App {
 
     fn details_action(&mut self, a: Action) {
         let btns = self.detail_buttons();
+        let last = btns.len() - 1;
+        // Play is on its own row; the other buttons sit in `detail_cols` columns below it.
+        let cols = self.detail_cols.max(1);
+        let sel = self.detail_sel.min(last);
         match a {
-            Action::Up | Action::Left | Action::BackTab => {
-                self.detail_sel = self.detail_sel.saturating_sub(1)
+            Action::Left | Action::BackTab => self.detail_sel = sel.saturating_sub(1),
+            Action::Right | Action::Tab => self.detail_sel = (sel + 1).min(last),
+            Action::Up => {
+                self.detail_sel = sel.saturating_sub(cols);
             }
-            Action::Down | Action::Right | Action::Tab => {
-                self.detail_sel = (self.detail_sel + 1).min(btns.len() - 1)
+            Action::Down => {
+                self.detail_sel = if sel == 0 {
+                    1.min(last)
+                } else {
+                    (sel + cols).min(last)
+                };
             }
             Action::Select => {
                 let h = btns[self.detail_sel.min(btns.len() - 1)];
@@ -1871,6 +1969,8 @@ impl App {
             }
             Action::Options => self.modal = Some(Modal::Options),
             Action::Proton => self.open_proton(),
+            Action::PrevTab => self.open_page(Screen::GameOpts),
+            Action::NextTab => self.open_page(Screen::Mods),
             _ => {}
         }
     }
@@ -1921,19 +2021,52 @@ impl App {
     // ------------------------------------------------------------ launching
 
     pub fn launch(&mut self, id: &str) {
+        self.launch_run(id, Run::Game)
+    }
+
+    /// Starts the game, one of its launch options, or a tool in its prefix.
+    pub fn launch_run(&mut self, id: &str, run: Run) {
         let Some(g) = self.library.get(id).cloned() else {
             return;
         };
+        let (exe, args, tool) = match &run {
+            Run::Game => (g.exe.clone(), g.args.clone(), None),
+            Run::Option(i) => match g.launch_options.get(*i) {
+                Some(o) => (o.exe.clone(), o.args.clone(), None),
+                None => return,
+            },
+            Run::Tool { exe, args, label } => (exe.clone(), args.clone(), Some(label.clone())),
+        };
         if self.running.contains_key(id) {
-            self.toast(format!("{} is already running", g.name), false);
+            let msg = match &tool {
+                Some(l) => format!(
+                    "{} is running — stop it before starting {} in its prefix",
+                    g.name, l
+                ),
+                None => format!("{} is already running", g.name),
+            };
+            self.toast(msg, false);
             return;
         }
+        if self.installing_id.as_deref() == Some(id) {
+            return self.toast("Its installer is still running", false);
+        }
         self.ensure_ia32();
-        let prepared = match self.prepare_run(&g, &g.exe, &g.args, false) {
+        // Tools start directly in the prefix (like installers) and log separately.
+        let prepared = match self.prepare_run_as(
+            &g,
+            &exe,
+            &args,
+            tool.is_some(),
+            tool.as_ref().map(|_| "tools"),
+        ) {
             Ok(p) => p,
             Err(problems) => {
                 return self.error(
-                    &format!("Can't launch {}", g.name),
+                    &match &tool {
+                        Some(l) => format!("Can't start {}", l),
+                        None => format!("Can't launch {}", g.name),
+                    },
                     format!(
                         "play_killer checked the setup before starting and found:\n\n{}",
                         diagnose::describe(&problems)
@@ -1958,13 +2091,15 @@ impl App {
                 prefix: g.prefix.clone(),
                 ws: prepared.ws,
                 direct: prepared.direct,
+                run: run.clone(),
             },
         );
 
         // In-game remapping: a helper process owns the controller while the game runs.
         let profile = mapper::effective(&self.paths, &g.id);
         let supported = cfg!(all(target_os = "linux", feature = "controller"));
-        let mut remap = self.settings.ingame_remap && profile.enabled && supported;
+        let mut remap =
+            self.settings.ingame_remap && profile.enabled && supported && tool.is_none();
         if remap && self.mapper_game.is_some() {
             self.toast(
                 "Another remapped game is running — launching this one without remapping",
@@ -2026,11 +2161,16 @@ impl App {
         let kind = g.runner_kind;
 
         self.running.insert(g.id.clone(), Instant::now());
-        if let Some(gm) = self.library.get_mut(id) {
-            gm.last_played = Some(library::now());
+        if let Some(label) = tool {
+            self.toast(format!("Starting {}…", label), false);
+            self.tool_runs.insert(g.id.clone(), label);
+        } else {
+            if let Some(gm) = self.library.get_mut(id) {
+                gm.last_played = Some(library::now());
+            }
+            self.save_library();
+            self.toast(format!("Launching {}…", g.name), false);
         }
-        self.save_library();
-        self.toast(format!("Launching {}…", g.name), false);
         let id = g.id.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -2116,6 +2256,18 @@ impl App {
         args: &str,
         installer: bool,
     ) -> Result<Prepared, Vec<diagnose::Problem>> {
+        self.prepare_run_as(g, exe, args, installer, None)
+    }
+
+    /// `prepare_run`, writing to `<game>-<log_tag>.log` instead of the game's own log.
+    pub(crate) fn prepare_run_as(
+        &self,
+        g: &Game,
+        exe: &Path,
+        args: &str,
+        installer: bool,
+        log_tag: Option<&str>,
+    ) -> Result<Prepared, Vec<diagnose::Problem>> {
         let ia32 = self.ia32.flatten();
         let arch = self
             .runners
@@ -2150,10 +2302,10 @@ impl App {
                 e,
             )
         })?;
-        let log_path = self
-            .paths
-            .logs()
-            .join(format!("{}.log", library::slug(&g.name)));
+        let log_path = self.paths.logs().join(match log_tag {
+            Some(t) => format!("{}-{}.log", library::slug(&g.name), t),
+            None => format!("{}.log", library::slug(&g.name)),
+        });
         let mut log = fs::File::create(&log_path).map_err(|e| {
             io_problem(format!("Couldn't create the log {}", log_path.display()), e)
         })?;
@@ -2196,7 +2348,37 @@ impl App {
             // Keep real errors in the log but drop Wine's flood of "fixme" lines.
             cmd.env("WINEDEBUG", "fixme-all");
         }
+        let overrides = g.dll_override_string();
+        if !overrides.is_empty() {
+            // The game's overrides first; any set in play_killer's own environment still apply.
+            let v = match std::env::var("WINEDLLOVERRIDES") {
+                Ok(old) if !old.is_empty() => format!("{};{}", overrides, old),
+                _ => overrides,
+            };
+            env_notes.push(format!(
+                "DLL overrides from the game's Proton options: {}",
+                v
+            ));
+            cmd.env("WINEDLLOVERRIDES", v);
+        }
+        let game_env: Vec<&library::EnvVar> = g
+            .env
+            .iter()
+            .filter(|e| library::env_key_ok(&e.key))
+            .collect();
+        if !game_env.is_empty() {
+            env_notes.push(format!(
+                "environment from the game's Proton options: {}",
+                game_env
+                    .iter()
+                    .map(|e| format!("{}={}", e.key, e.value))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+        }
+        let wants_wow64 = game_env.iter().any(|e| e.key == "PROTON_USE_WOW64");
         if g.runner_kind == RunnerKind::Proton
+            && !wants_wow64
             && std::env::var_os("PROTON_USE_WOW64").is_none()
             && !diagnose::host_has_lib32()
             && diagnose::needs_32bit_host(g.runner_kind, &g.runner)
@@ -2221,6 +2403,9 @@ impl App {
                     dir.join("filelock.py").display()
                 ));
             }
+        }
+        for e in &game_env {
+            cmd.env(&e.key, &e.value);
         }
         {
             use std::io::Write;
@@ -2679,6 +2864,7 @@ impl App {
             playtime_secs: 0,
             proton_direct: None,
             categories: f.categories.clone(),
+            ..Default::default()
         };
 
         if f.installer {
@@ -2717,6 +2903,7 @@ impl App {
                     prefix: game.prefix.clone(),
                     ws: prepared.ws,
                     direct: prepared.direct,
+                    run: Run::Game,
                 },
             );
             self.screen = Screen::Library;
@@ -2938,6 +3125,9 @@ impl App {
                     Some(Modal::TemplatePick { sel: i })
                 }
             }
+            (Modal::Runtimes { id, checked, .. }, Hit::ListRow(i)) => {
+                self.runtimes_action(id, checked, i, Action::Select)
+            }
             (Modal::Categories { pick, sel }, Hit::ListRow(i)) => {
                 let m = Modal::Categories { pick, sel: i };
                 // pick mode toggles on the first click; manage mode renames on a second click
@@ -3067,6 +3257,10 @@ impl App {
                                         .map_err(|e| e.to_string()),
                                 });
                             }
+                            (ConfirmKind::PageEntry(row), l) => {
+                                let row = row.clone();
+                                self.page_entry_choice(row, l);
+                            }
                             (ConfirmKind::DownloadForeign(asset), _) => {
                                 let a = (**asset).clone();
                                 self.start_download(a);
@@ -3141,6 +3335,10 @@ impl App {
                             TextTarget::RenameCategory { pick, sel, .. } => {
                                 Some(Modal::Categories { pick, sel })
                             }
+                            TextTarget::Game(GameText::LaunchName { index: None, .. }) => {
+                                self.toast("Launch option not added", false);
+                                None
+                            }
                             _ => None,
                         };
                     }
@@ -3197,6 +3395,7 @@ impl App {
                                     .unwrap_or(0);
                                 return Some(Modal::Categories { pick, sel });
                             }
+                            TextTarget::Game(t) => return self.game_text_done(t, title, value),
                             TextTarget::RenameCategory { old, mut pick, sel } => {
                                 let new = value.trim().to_string();
                                 if !new.is_empty() && new != old {
@@ -3323,6 +3522,7 @@ impl App {
                 }
                 Some(Modal::TemplatePick { sel })
             }
+            Modal::Runtimes { id, checked, sel } => self.runtimes_action(id, checked, sel, a),
             Modal::Categories { mut pick, mut sel } => {
                 // rows: every category, then "+ New category"
                 let cats = self.library.categories.clone();
@@ -3581,6 +3781,7 @@ impl App {
             }
             PickTarget::FormPrefix => self.form.prefix = p.display().to_string(),
             PickTarget::InstalledExe(draft) => self.finish_install(*draft, p),
+            PickTarget::Game(t) => return self.game_pick_done(t, p),
         }
         None
     }
@@ -4114,6 +4315,30 @@ impl App {
                     self.mapper_game = None;
                     self.controller_suspended = false;
                 }
+                if let Some(label) = self.tool_runs.remove(&id) {
+                    let info = self.run_info.remove(&id);
+                    return match (code, info) {
+                        _ if stopped => self.toast(format!("{} stopped", label), false),
+                        (Some(0), _) => self.toast(format!("{} closed", label), false),
+                        (c, Some(info)) if secs < 30 => {
+                            let title = match c {
+                                Some(c) => {
+                                    format!("{} stopped right away (exit code {})", label, c)
+                                }
+                                None => format!("{} was killed right after starting", label),
+                            };
+                            self.show_failure(title, c, &info)
+                        }
+                        (c, _) => self.toast(
+                            format!(
+                                "{} exited{}",
+                                label,
+                                c.map(|c| format!(" with code {}", c)).unwrap_or_default()
+                            ),
+                            c.is_some(),
+                        ),
+                    };
+                }
                 let name = match self.library.get_mut(&id) {
                     Some(g) => {
                         g.playtime_secs += secs;
@@ -4143,7 +4368,7 @@ impl App {
                             format!("Proton's Steam helper couldn't start {} — starting it directly instead (remembered for next time)", name),
                             false,
                         );
-                        return self.launch(&id);
+                        return self.launch_run(&id, i.run.clone());
                     }
                 }
                 match (code, info) {
@@ -4355,7 +4580,11 @@ impl App {
             self.capture = None;
             self.toast("No input detected — binding unchanged", false);
         }
-        if self.screen == Screen::Details && self.detail_game().is_none() {
+        if matches!(
+            self.screen,
+            Screen::Details | Screen::GameOpts | Screen::Mods
+        ) && self.detail_game().is_none()
+        {
             self.screen = Screen::Library;
         }
         let len = self.visible().len();
@@ -4387,10 +4616,16 @@ impl App {
             let target = self
                 .installing_id
                 .clone()
-                .or_else(|| self.busy.keys().next().cloned());
+                .or_else(|| self.busy.keys().next().cloned())
+                .or_else(|| {
+                    // a tool in a prefix (winecfg, winetricks…), the open game's first
+                    let here = self.tool_runs.contains_key(&self.detail_id);
+                    here.then(|| self.detail_id.clone())
+                        .or_else(|| self.tool_runs.keys().next().cloned())
+                });
             match target {
                 Some(id) => self.stop_run(&id),
-                None => self.toast("No installer is running", false),
+                None => self.toast("No installer or tool is running", false),
             }
             return;
         }
@@ -5544,6 +5779,7 @@ exit 3
                 prefix: game.prefix.clone(),
                 ws: None,
                 direct: false,
+                run: Run::Game,
             },
         );
         app.on_event(AppEvent::GameExited {
@@ -5556,6 +5792,178 @@ exit 3
         let p = app.prepare_run(&saved, &exe, "", false).unwrap();
         assert!(p.direct, "remembered for next time");
         assert_eq!(p.cmd.get_args().next().unwrap(), "runinprefix");
+        let _ = fs::remove_dir_all(&app.paths.data);
+    }
+
+    /// The Proton options and Mods pages: variables, DLL overrides, mod-loader DLLs, launch
+    /// options, and winecfg run as a tool (no playtime, own log).
+    #[test]
+    fn game_pages_settings_and_tools() {
+        use crate::gamecfg::{GamePick, PageRow};
+        use std::os::unix::fs::PermissionsExt;
+        let mut app = test_app("pages");
+        let _env = env_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let root = app.paths.data.join("fake-proton");
+        fs::create_dir_all(root.join("files/bin")).unwrap();
+        let calls = root.join("calls.txt");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$* | $WINEDLLOVERRIDES | $DXVK_HUD" >> '{calls}'
+case "$1 $2" in
+  "run wineboot") mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx" && touch "$STEAM_COMPAT_DATA_PATH/pfx/system.reg";;
+esac
+exit 0
+"#,
+            calls = calls.display()
+        );
+        fs::write(root.join("proton"), script).unwrap();
+        fs::write(root.join("files/bin/wine"), "").unwrap();
+        for f in ["proton", "files/bin/wine"] {
+            fs::set_permissions(root.join(f), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            std::env::set_var("DISPLAY", ":0");
+        }
+        let dir = app.paths.data.join("games/modded");
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Game.exe");
+        let loader = dir.join("loader.exe");
+        for f in [&exe, &loader] {
+            fs::write(f, b"MZ not really").unwrap();
+        }
+        fs::write(dir.join("dinput8.dll"), "").unwrap();
+        app.library.games.push(Game {
+            id: "m".into(),
+            name: "Modded".into(),
+            exe: exe.clone(),
+            runner: root.clone(),
+            runner_kind: RunnerKind::Proton,
+            prefix: app.paths.data.join("prefixes/m"),
+            ..Default::default()
+        });
+        app.detail_id = "m".into();
+        app.screen = Screen::Details;
+        let type_text = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                app.dispatch(Action::Char(c));
+            }
+            app.dispatch(Action::Select);
+        };
+        let goto = |app: &mut App, row: PageRow| {
+            app.page_sel = app.page_rows().iter().position(|r| *r == row).unwrap();
+        };
+
+        // Proton options: the button opens the page on its first selectable row.
+        app.activate(Hit::GameOpts, false);
+        assert_eq!(app.screen, Screen::GameOpts);
+        assert_eq!(app.page_rows()[app.page_sel], PageRow::Winecfg);
+        goto(&mut app, PageRow::AddEnv);
+        app.dispatch(Action::Select);
+        type_text(&mut app, "1BAD=x");
+        assert!(
+            matches!(app.modal, Some(Modal::TextEdit { .. })),
+            "bad name is refused"
+        );
+        app.dispatch(Action::ClearLine);
+        type_text(&mut app, "DXVK_HUD=fps");
+        assert!(app.modal.is_none());
+        goto(&mut app, PageRow::AddDll);
+        app.dispatch(Action::Select);
+        type_text(&mut app, "Version.dll");
+        let g = app.library.get("m").unwrap().clone();
+        assert_eq!(g.env[0].key, "DXVK_HUD");
+        assert_eq!(g.dll_override_string(), "version=n,b");
+        goto(&mut app, PageRow::Dll(0));
+        app.dispatch(Action::Right);
+        assert_eq!(
+            app.screen,
+            Screen::GameOpts,
+            "←→ on a DLL row changes its mode"
+        );
+        assert_eq!(
+            app.library.get("m").unwrap().dll_override_string(),
+            "version=n"
+        );
+
+        // Mods: the loader DLL next to the game, a launch option.
+        app.dispatch(Action::NextTab);
+        assert_eq!(app.screen, Screen::Mods);
+        assert_eq!(app.page_loaders, vec!["dinput8".to_string()]);
+        goto(&mut app, PageRow::Loader("dinput8".into()));
+        app.dispatch(Action::Select);
+        assert_eq!(
+            app.library.get("m").unwrap().dll_override_string(),
+            "version=n;dinput8=n,b"
+        );
+        goto(&mut app, PageRow::AddLaunch);
+        app.dispatch(Action::Select);
+        assert!(matches!(app.modal, Some(Modal::FilePicker(_))));
+        app.modal = app.game_pick_done(GamePick::LaunchOption("m".into()), loader.clone());
+        app.dispatch(Action::ClearLine);
+        type_text(&mut app, "Modded (loader)");
+        let g = app.library.get("m").unwrap().clone();
+        assert_eq!(g.launch_options[0].name, "Modded (loader)");
+        assert_eq!(g.launch_options[0].exe, loader);
+        assert!(app.detail_buttons().contains(&Hit::LaunchOpt(0)));
+
+        // Every launch gets the variables and overrides.
+        let p = app.prepare_run(&g, &loader, "", false).unwrap();
+        let env: Vec<String> = p
+            .cmd
+            .get_envs()
+            .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.unwrap().to_string_lossy()))
+            .collect();
+        assert!(env.contains(&"DXVK_HUD=fps".into()), "{env:?}");
+        assert!(env
+            .iter()
+            .any(|e| e.starts_with("WINEDLLOVERRIDES=version=n;dinput8=n,b")));
+
+        // winecfg: Proton's prefix made first, then started directly; not playtime.
+        app.screen = Screen::GameOpts;
+        goto(&mut app, PageRow::Winecfg);
+        app.dispatch(Action::Select);
+        assert_eq!(app.tool_runs.get("m").map(String::as_str), Some("winecfg"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.running.contains_key("m") && Instant::now() < deadline {
+            if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                app.on_event(ev);
+            }
+        }
+        assert!(!app.running.contains_key("m") && app.tool_runs.is_empty());
+        let g = app.library.get("m").unwrap();
+        assert_eq!((g.playtime_secs, g.last_played), (0, None));
+        let called = fs::read_to_string(&calls).unwrap();
+        assert!(
+            called.contains("runinprefix winecfg | version=n;dinput8=n,b | fps"),
+            "{called}"
+        );
+        assert!(app.paths.logs().join("modded-tools.log").is_file());
+
+        // Removing entries; Esc goes back to the game page on the same button.
+        goto(&mut app, PageRow::Env(0));
+        app.dispatch(Action::Delete);
+        assert!(app.library.get("m").unwrap().env.is_empty());
+        // The controller's X (Edit) opens a chooser; Remove there removes the launch option.
+        app.open_page(Screen::Mods);
+        goto(&mut app, PageRow::Launch(0));
+        app.dispatch(Action::Edit);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::Confirm {
+                kind: ConfirmKind::PageEntry(PageRow::Launch(0)),
+                ..
+            })
+        ));
+        app.dispatch(Action::Right);
+        app.dispatch(Action::Right);
+        app.dispatch(Action::Select);
+        assert!(app.library.get("m").unwrap().launch_options.is_empty());
+        assert!(!app.detail_buttons().contains(&Hit::LaunchOpt(0)));
+        app.dispatch(Action::Back);
+        assert_eq!(app.screen, Screen::Details);
+        assert_eq!(app.detail_buttons()[app.detail_sel], Hit::Mods);
         let _ = fs::remove_dir_all(&app.paths.data);
     }
 

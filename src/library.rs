@@ -33,6 +33,135 @@ pub struct Game {
     pub proton_direct: Option<bool>,
     /// The user's category labels this game is filed under (any number).
     pub categories: Vec<String>,
+    /// Extra environment variables for every launch (Proton options page).
+    pub env: Vec<EnvVar>,
+    /// Wine DLL overrides (WINEDLLOVERRIDES) for every launch.
+    pub dll_overrides: Vec<DllOverride>,
+    /// Other programs started with the game's runner and prefix, shown as extra Play buttons
+    /// (a mod loader, a script extender, a mod manager…).
+    pub launch_options: Vec<LaunchOption>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnvVar {
+    pub key: String,
+    pub value: String,
+}
+
+/// Which copy of a DLL Wine loads: the one next to the game ("native", e.g. a mod loader)
+/// or Wine's own ("builtin").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DllMode {
+    /// The game's copy first, then Wine's (`n,b`). What mod loaders need.
+    #[default]
+    NativeBuiltin,
+    /// Only the game's copy (`n`).
+    Native,
+    /// Wine's copy first, then the game's (`b,n`).
+    BuiltinNative,
+    /// Only Wine's copy (`b`).
+    Builtin,
+    /// Don't load the DLL at all.
+    Disabled,
+}
+
+impl DllMode {
+    pub const ALL: [DllMode; 5] = [
+        DllMode::NativeBuiltin,
+        DllMode::Native,
+        DllMode::BuiltinNative,
+        DllMode::Builtin,
+        DllMode::Disabled,
+    ];
+    /// The value in WINEDLLOVERRIDES.
+    pub fn code(self) -> &'static str {
+        match self {
+            DllMode::NativeBuiltin => "n,b",
+            DllMode::Native => "n",
+            DllMode::BuiltinNative => "b,n",
+            DllMode::Builtin => "b",
+            DllMode::Disabled => "",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            DllMode::NativeBuiltin => "game's copy, then Wine's",
+            DllMode::Native => "game's copy only",
+            DllMode::BuiltinNative => "Wine's copy, then the game's",
+            DllMode::Builtin => "Wine's copy only",
+            DllMode::Disabled => "disabled",
+        }
+    }
+    pub fn next(self) -> DllMode {
+        let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DllOverride {
+    /// DLL name without `.dll`, lower case.
+    pub name: String,
+    pub mode: DllMode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaunchOption {
+    pub name: String,
+    pub exe: PathBuf,
+    pub args: String,
+}
+
+/// Normalises a DLL name typed by the user: `DInput8.dll` → `dinput8`. None if it isn't a
+/// plausible DLL name.
+pub fn dll_name(s: &str) -> Option<String> {
+    let s = s.trim().to_lowercase();
+    let s = s.strip_suffix(".dll").unwrap_or(&s).to_string();
+    let ok = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    ok.then_some(s)
+}
+
+/// True for a usable environment variable name.
+pub fn env_key_ok(k: &str) -> bool {
+    let mut c = k.chars();
+    matches!(c.next(), Some(f) if f.is_ascii_alphabetic() || f == '_')
+        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl Game {
+    /// The game's DLL overrides as a WINEDLLOVERRIDES value (empty if none).
+    pub fn dll_override_string(&self) -> String {
+        self.dll_overrides
+            .iter()
+            .map(|o| format!("{}={}", o.name, o.mode.code()))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    pub fn dll_override(&self, name: &str) -> Option<&DllOverride> {
+        self.dll_overrides.iter().find(|o| o.name == name)
+    }
+
+    /// Sets (or with None, removes) the override for one DLL.
+    pub fn set_dll_override(&mut self, name: &str, mode: Option<DllMode>) {
+        match (self.dll_overrides.iter().position(|o| o.name == name), mode) {
+            (Some(i), Some(m)) => self.dll_overrides[i].mode = m,
+            (Some(i), None) => {
+                self.dll_overrides.remove(i);
+            }
+            (None, Some(m)) => self.dll_overrides.push(DllOverride {
+                name: name.to_string(),
+                mode: m,
+            }),
+            (None, None) => {}
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
