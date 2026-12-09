@@ -327,7 +327,37 @@ impl Backup {
 
 /// The folder holding a game's backups, under `base` (the backups folder).
 pub fn backups_dir(base: &Path, g: &Game) -> PathBuf {
-    base.join(format!("{}-{}", crate::library::slug(&g.name), g.id))
+    match shared_set(g) {
+        Some(s) => base.join(s.dir),
+        None => base.join(format!("{}-{}", crate::library::slug(&g.name), g.id)),
+    }
+}
+
+/// The backups every entry of one emulator shares, since they all save to its memory cards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedSet {
+    /// Folder name under the backups folder, e.g. `emulator-duckstation-flatpak`.
+    pub dir: String,
+    /// "DuckStation" or "DuckStation (Flatpak)".
+    pub name: String,
+}
+
+/// An emulator's entries share one set of backups (a Flatpak and an installed copy of one
+/// emulator save to different folders, so each has its own).
+pub fn shared_set(g: &Game) -> Option<SharedSet> {
+    if g.runner_kind != RunnerKind::Native {
+        return None;
+    }
+    let emu = native::which_emulator(&g.exe, &g.args)?;
+    let flatpak = native::flatpak_id(&g.exe, &g.args).is_some();
+    Some(SharedSet {
+        dir: format!(
+            "emulator-{}{}",
+            emu.key,
+            if flatpak { "-flatpak" } else { "" }
+        ),
+        name: format!("{}{}", emu.name, if flatpak { " (Flatpak)" } else { "" }),
+    })
 }
 
 /// A game's backups, newest first.
@@ -390,7 +420,9 @@ fn write_zip(g: &Game, locs: &[SaveLoc], to: &Path, time: u64, kind: &str) -> Re
         .compression_method(zip::CompressionMethod::Deflated)
         .large_file(true);
     let manifest = Manifest {
-        game: g.name.clone(),
+        game: shared_set(g)
+            .map(|s| s.name)
+            .unwrap_or_else(|| g.name.clone()),
         created: time,
         kind: kind.to_string(),
         locations: locs
@@ -450,8 +482,17 @@ pub fn restore(g: &Game, dir: &Path, b: &Path) -> Result<Option<Backup>> {
         Err(_) if !manifest.locations.iter().any(|l| l.path.exists()) => None,
         Err(e) => return Err(e.context("backing up the current saves first")),
     };
+    // A shared emulator backup may hold folders another of its entries added: only this
+    // entry's locations are put back.
+    let shared = shared_set(g).is_some();
+    let mine: Vec<PathBuf> = locations(g).into_iter().map(|l| l.path).collect();
+    let wanted: Vec<bool> = manifest
+        .locations
+        .iter()
+        .map(|l| !shared || mine.contains(&l.path))
+        .collect();
     // Clear each location, then write the backup's files.
-    for l in &manifest.locations {
+    for (l, _) in manifest.locations.iter().zip(&wanted).filter(|(_, w)| **w) {
         if l.file {
             if l.path.is_dir() {
                 bail!(
@@ -484,6 +525,7 @@ pub fn restore(g: &Game, dir: &Path, b: &Path) -> Result<Option<Backup>> {
         let Some(l) = idx
             .parse::<usize>()
             .ok()
+            .filter(|n| wanted.get(*n) == Some(&true))
             .and_then(|n| manifest.locations.get(n))
         else {
             continue;
@@ -608,6 +650,65 @@ mod tests {
         );
         assert_eq!(found_label(&f[0]), "Third");
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn emulator_entries_share_backups() {
+        let d = std::env::temp_dir().join(format!("pk-shared-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (x, y) = (d.join("x"), d.join("y"));
+        fs::create_dir_all(&x).unwrap();
+        fs::create_dir_all(&y).unwrap();
+        fs::write(x.join("a.sav"), "1").unwrap();
+        fs::write(y.join("b.sav"), "1").unwrap();
+        let entry = |id: &str, loc: &Path, rom: Option<&str>| Game {
+            id: id.into(),
+            name: id.into(),
+            runner_kind: RunnerKind::Native,
+            exe: "/usr/bin/duckstation-qt".into(),
+            rom: rom.map(PathBuf::from),
+            saves: vec![SaveLoc {
+                path: loc.to_path_buf(),
+                label: "l".into(),
+                how: SaveHow::Added,
+            }],
+            ..Default::default()
+        };
+        let a = entry("a", &x, Some("/roms/a.chd"));
+        let b = entry("b", &y, None);
+        let base = d.join("backups");
+        assert_eq!(backups_dir(&base, &a), base.join("emulator-duckstation"));
+        assert_eq!(backups_dir(&base, &a), backups_dir(&base, &b));
+        let flat = Game {
+            exe: "flatpak".into(),
+            args: "run org.duckstation.DuckStation".into(),
+            ..a.clone()
+        };
+        assert_eq!(
+            shared_set(&flat).map(|s| (s.dir, s.name)),
+            Some((
+                "emulator-duckstation-flatpak".into(),
+                "DuckStation (Flatpak)".into()
+            ))
+        );
+        let wine = Game {
+            runner_kind: RunnerKind::Wine,
+            ..a.clone()
+        };
+        assert!(shared_set(&wine).is_none());
+
+        // A backup made through one entry, restored through another, leaves alone the
+        // folder only the first one has.
+        let dir = backups_dir(&base, &a);
+        let bk = backup(&a, &dir, "manual").unwrap();
+        fs::write(x.join("a.sav"), "2").unwrap();
+        restore(&b, &dir, &bk.path).unwrap();
+        assert_eq!(fs::read_to_string(x.join("a.sav")).unwrap(), "2");
+        assert!(y.join("b.sav").exists());
+        restore(&a, &dir, &bk.path).unwrap();
+        assert_eq!(fs::read_to_string(x.join("a.sav")).unwrap(), "1");
+        assert_eq!(list(&dir).len(), 3);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

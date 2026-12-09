@@ -79,21 +79,61 @@ impl App {
     }
 
     /// Games for the Saves screen: the ones with save locations first, by name.
+    /// An emulator's entries are listed once (they share their backups): the one without a
+    /// game file if there is one, otherwise the first by name.
     fn saves_games(&self) -> Vec<String> {
-        let mut v: Vec<(bool, String, String)> = self
-            .library
-            .games
-            .iter()
+        let mut seen: Vec<String> = Vec::new();
+        let mut games: Vec<&library::Game> = self.library.games.iter().collect();
+        games.sort_by_key(|g| (g.rom.is_some(), g.name.to_lowercase()));
+        let mut v: Vec<(bool, String, String)> = games
+            .into_iter()
+            .filter(|g| match saves::shared_set(g) {
+                Some(s) if seen.contains(&s.dir) => false,
+                Some(s) => {
+                    seen.push(s.dir);
+                    true
+                }
+                None => true,
+            })
             .map(|g| {
                 let has = self
                     .save_info
                     .get(&g.id)
                     .is_some_and(|i| !i.locs.is_empty() || !i.backups.is_empty());
-                (!has, g.name.to_lowercase(), g.id.clone())
+                (!has, self.saves_name(g).to_lowercase(), g.id.clone())
             })
             .collect();
         v.sort();
         v.into_iter().map(|(_, _, id)| id).collect()
+    }
+
+    /// The entries sharing `g`'s backups (just `g` for most games).
+    pub fn sharing<'a>(&'a self, g: &'a library::Game) -> Vec<&'a library::Game> {
+        match saves::shared_set(g) {
+            Some(s) => self
+                .library
+                .games
+                .iter()
+                .filter(|o| saves::shared_set(o).is_some_and(|x| x.dir == s.dir))
+                .collect(),
+            None => vec![g],
+        }
+    }
+
+    /// How a game is named on the Saves screen: an emulator by itself, with how many games
+    /// share its saves.
+    pub fn saves_name(&self, g: &library::Game) -> String {
+        match saves::shared_set(g) {
+            Some(s) => {
+                let n = self.sharing(g).iter().filter(|o| o.rom.is_some()).count();
+                if n == 0 {
+                    s.name
+                } else {
+                    format!("{} · {} game{}", s.name, n, if n == 1 { "" } else { "s" })
+                }
+            }
+            None => g.name.clone(),
+        }
     }
 
     pub fn saves_rows(&self) -> Vec<PageRow> {
@@ -347,12 +387,14 @@ impl App {
             self.toast(msg, true);
             return true;
         }
-        if let Some(id) = id.filter(|id| self.running.contains_key(*id)) {
-            let name = self
-                .library
-                .get(id)
-                .map(|g| g.name.clone())
-                .unwrap_or_default();
+        // An emulator's entries share their saves: none of them may be running.
+        let running = id.and_then(|id| self.library.get(id)).and_then(|g| {
+            self.sharing(g)
+                .into_iter()
+                .find(|o| self.running.contains_key(&o.id))
+                .map(|o| o.name.clone())
+        });
+        if let Some(name) = running {
             self.toast(
                 format!("Stop {} first — its saves may change while it runs", name),
                 true,
@@ -384,6 +426,9 @@ impl App {
         };
         let dir = saves::backups_dir(&self.saves_base(), &g);
         let keep = self.settings.saves_keep;
+        let whose = saves::shared_set(&g)
+            .map(|s| s.name)
+            .unwrap_or_else(|| g.name.clone());
         self.save_job_start(
             Some(id.to_string()),
             format!("Backing up {}", g.name),
@@ -395,7 +440,7 @@ impl App {
                 }
                 Ok(format!(
                     "Backed up {}'s saves ({})",
-                    g.name,
+                    whose,
                     crate::downloads::human_size(b.bytes)
                 ))
             },
@@ -407,18 +452,35 @@ impl App {
         if self.saves_busy(None) {
             return;
         }
-        let running: Vec<String> = self.running.keys().cloned().collect();
+        let base = self.saves_base();
+        // Running games, and every entry sharing saves with one.
+        let running: Vec<String> = self
+            .library
+            .games
+            .iter()
+            .filter(|g| self.running.contains_key(&g.id))
+            .flat_map(|g| self.sharing(g).into_iter().map(|o| o.id.clone()))
+            .collect();
+        // One backup per set of folders (an emulator's entries usually have the same ones).
+        let mut seen: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
         let games: Vec<library::Game> = self
             .library
             .games
             .iter()
-            .filter(|g| !saves::locations(g).is_empty())
+            .filter(|g| {
+                let locs: Vec<PathBuf> = saves::locations(g).into_iter().map(|l| l.path).collect();
+                let key = (saves::backups_dir(&base, g), locs);
+                if key.1.is_empty() || seen.contains(&key) {
+                    return false;
+                }
+                seen.push(key);
+                true
+            })
             .cloned()
             .collect();
         if games.is_empty() {
             return self.toast("No game has save locations yet", false);
         }
-        let base = self.saves_base();
         self.save_job_start(None, "Backing up all games".into(), false, move || {
             let (mut done, mut skipped, mut bytes) = (0, Vec::new(), 0);
             for g in &games {

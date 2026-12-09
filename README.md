@@ -260,7 +260,7 @@ The game starts with the emulator's own options for that:
 
 To start a game differently, put `{rom}` in the **Arguments** where the file should go; the arguments are then used as they are (e.g. `run org.DolphinEmu.dolphin-emu -e {rom}` without batch mode). A Flatpak emulator is also given read access to the game file's folder (`--filesystem=<folder>:ro`), which its sandbox may otherwise hide. Launch options that use the same emulator start the same game file.
 
-Every entry for an emulator shares that emulator's memory cards and save states, so each one's **Saves** page shows (and backs up) the same folders.
+Every entry for an emulator shares that emulator's memory cards and save states, and one set of backups (see [Saves & backups](#saves--backups)).
 
 ## Saves & backups
 
@@ -290,7 +290,7 @@ A game's saves page lists:
 
 Backups can't be made or restored while the game runs. Each backup is a zip with one numbered folder per location and a `manifest.json` that records where each came from, so you can also unpack one by hand.
 
-An emulator's memory cards hold all its games' saves, so every library entry for that emulator backs up the same folders.
+An emulator's memory cards and save states hold all its games' saves, so all the library entries for one emulator share one set of backups (in `saves/emulator-<name>`, with `-flatpak` for a Flatpak, whose folders differ). The Saves screen lists the emulator once, e.g. *DuckStation (Flatpak) · 12 games*; playing any of its games adds to the same backups, and none can be backed up or restored while one of them runs. A folder you add to one of its entries is included in that entry's backups, and only restored through that entry.
 
 ## Proton options & Mods (on each game's page)
 
@@ -374,7 +374,7 @@ Before starting a game or installer, play_killer checks the setup. If something 
 | Prefixes | `~/.local/share/play_killer/prefixes/<game>/` |
 | Covers & icons | `~/.local/share/play_killer/{covers,icons}/` |
 | Game logs (stdout/stderr) | `~/.local/share/play_killer/logs/<game>.log` |
-| Save backups | `~/.local/share/play_killer/saves/<game>/*.zip` (changeable on the Saves screen) |
+| Save backups | `~/.local/share/play_killer/saves/<game>/*.zip`, and `saves/emulator-<name>/` for an emulator's games (changeable on the Saves screen) |
 
 **Portable mode:** if a folder named `play_killer_data` sits next to the `play_killer` executable, everything is stored inside it (the portable download ships with one).
 

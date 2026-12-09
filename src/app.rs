@@ -7277,6 +7277,21 @@ exit 0
             .unwrap()
             .ends_with("Parasite Eve (USA) (Disc 1).chd"));
         assert_eq!(app.screen, Screen::Library);
+
+        // The Saves screen lists DuckStation once: its entries share their backups.
+        app.open_saves();
+        let rows: Vec<String> = app
+            .page_rows()
+            .into_iter()
+            .filter_map(|r| match r {
+                crate::gamecfg::PageRow::SaveGame(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let g = app.library.get(&rows[0]).unwrap().clone();
+        assert_eq!(app.saves_name(&g), "DuckStation · 2 games");
+        assert_eq!(app.sharing(&g).len(), 2);
     }
 
     #[test]

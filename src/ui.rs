@@ -1606,10 +1606,28 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
             label("Backups in"),
             Span::raw(truncate_left(&dir.display().to_string(), pw)),
         ]));
-        {
+        head.push(Line::from(vec![
+            label("Saves"),
+            Span::raw(crate::savescfg::summary(app.save_info.get(&g.id), true)),
+        ]));
+        if let Some(s) = crate::saves::shared_set(&g) {
+            let n = app.sharing(&g).len();
             head.push(Line::from(vec![
-                label("Saves"),
-                Span::raw(crate::savescfg::summary(app.save_info.get(&g.id), true)),
+                label("Shared"),
+                Span::styled(
+                    if n > 1 {
+                        format!(
+                            "{}'s memory cards and save states: these backups are the same for all {} of its entries",
+                            s.name, n
+                        )
+                    } else {
+                        format!(
+                            "{}'s memory cards and save states: every game added for it shares these backups",
+                            s.name
+                        )
+                    },
+                    Style::new().fg(t.dim),
+                ),
             ]));
         }
     } else if mods {
@@ -1936,7 +1954,7 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
             PageRow::SaveGame(id) => match app.library.get(id) {
                 Some(sg) => vec![
                     Span::styled(
-                        format!("{:<28}", truncate(&sg.name, 27)),
+                        format!("{:<34}", truncate(&app.saves_name(sg), 33)),
                         Style::new().fg(t.white),
                     ),
                     Span::styled(crate::savescfg::summary(app.save_info.get(id), false), dim),
