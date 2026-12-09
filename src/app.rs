@@ -262,7 +262,13 @@ pub const F_ICON: usize = 7;
 pub const F_CATS: usize = 8;
 pub const F_SAVE: usize = 9;
 pub const F_CANCEL: usize = 10;
-pub const FORM_ROWS: usize = 11;
+pub const F_ROM: usize = 11;
+pub const F_SCAN: usize = 12;
+/// The form's rows, top to bottom.
+pub const FORM_ORDER: [usize; 13] = [
+    F_NAME, F_TYPE, F_PATH, F_RUNNER, F_PREFIX, F_ROM, F_SCAN, F_ARGS, F_DESC, F_ICON, F_CATS,
+    F_SAVE, F_CANCEL,
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct Form {
@@ -273,6 +279,8 @@ pub struct Form {
     pub runner: usize,
     pub prefix: String,
     pub args: String,
+    /// For an emulator: the game file it starts.
+    pub rom: String,
     pub description: String,
     pub icon: String,
     /// Category labels the game is filed under.
@@ -282,7 +290,10 @@ pub struct Form {
 
 impl Form {
     pub fn is_text(i: usize) -> bool {
-        matches!(i, F_NAME | F_PATH | F_PREFIX | F_ARGS | F_DESC | F_ICON)
+        matches!(
+            i,
+            F_NAME | F_PATH | F_PREFIX | F_ARGS | F_DESC | F_ICON | F_ROM
+        )
     }
     fn field_mut(&mut self, i: usize) -> Option<&mut String> {
         Some(match i {
@@ -290,6 +301,7 @@ impl Form {
             F_PATH => &mut self.path,
             F_PREFIX => &mut self.prefix,
             F_ARGS => &mut self.args,
+            F_ROM => &mut self.rom,
             F_DESC => &mut self.description,
             F_ICON => &mut self.icon,
             _ => return None,
@@ -302,6 +314,10 @@ impl Form {
 #[derive(Debug, Clone)]
 pub enum PickTarget {
     FormPath,
+    /// An emulator's game file.
+    FormRom,
+    /// A folder of games to add at once.
+    RomFolder,
     FormIcon,
     FormPrefix,
     InstalledExe(Box<Game>),
@@ -462,6 +478,15 @@ pub enum Modal {
     /// Linux programs found on this computer, for the add-game form (+ "Browse…" last).
     AppPick {
         found: Vec<crate::native::Found>,
+        sel: usize,
+    },
+    /// Games found in a folder, to add as one entry each (row 0 adds them, row 1 is the
+    /// category switch, then one row per game).
+    RomScan {
+        emulator: &'static crate::native::Emulator,
+        games: Vec<crate::roms::RomGame>,
+        picked: Vec<bool>,
+        category: bool,
         sel: usize,
     },
     Message {
@@ -2404,8 +2429,14 @@ impl App {
             .and_then(|r| r.arch)
             .or_else(|| runners::detect_arch(g.runner_kind, &g.runner, &g.runner));
         let native = g.runner_kind == RunnerKind::Native;
+        // An emulator's game file goes with the emulator (also in launch options using it).
+        let rom = g.rom.as_deref().filter(|_| native && exe == g.exe);
         let problems = if native {
-            crate::native::preflight(exe, args)
+            let mut v = crate::native::preflight(exe, args);
+            if let Some(r) = rom {
+                v.extend(crate::native::rom_problems(r));
+            }
+            v
         } else {
             diagnose::preflight(&diagnose::Check {
                 kind: g.runner_kind,
@@ -2463,11 +2494,16 @@ impl App {
                 None => (false, ""),
             }
         };
+        let argv = if native {
+            crate::native::game_args(exe, args, rom)
+        } else {
+            library::split_args(args)
+        };
         let mut cmd = runners::build_command(
             g.runner_kind,
             &g.runner,
             exe,
-            &library::split_args(args),
+            &argv,
             &g.prefix,
             &self.paths,
             direct,
@@ -2791,6 +2827,11 @@ impl App {
                 },
                 prefix: g.prefix.display().to_string(),
                 args: g.args.clone(),
+                rom: g
+                    .rom
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
                 description: g.description.clone(),
                 icon: g
                     .icon
@@ -2898,6 +2939,29 @@ impl App {
                     false,
                 )));
             }
+            F_ROM => {
+                let exts = self.form_emulator().map(|e| e.exts).unwrap_or(&[]);
+                let start = if self.form.rom.trim().is_empty() {
+                    self.rom_start()
+                } else {
+                    self.picker_start(&self.form.rom)
+                };
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::FormRom,
+                    exts,
+                    false,
+                )));
+            }
+            F_SCAN => {
+                let start = self.rom_start();
+                self.modal = Some(Modal::FilePicker(FilePicker::new(
+                    start,
+                    PickTarget::RomFolder,
+                    &[],
+                    true,
+                )));
+            }
             F_ICON => {
                 let start = self.picker_start(&self.form.icon);
                 self.modal = Some(Modal::FilePicker(FilePicker::new(
@@ -2932,12 +2996,42 @@ impl App {
         self.form.runner >= self.runners.len()
     }
 
-    /// The form rows in use: no Type row when editing, no Type or Prefix row for Linux.
+    /// The emulator the form's Linux program is, if play_killer knows it.
+    pub fn form_emulator(&self) -> Option<&'static crate::native::Emulator> {
+        if !self.form_native() {
+            return None;
+        }
+        crate::native::which_emulator(
+            Path::new(&shellexpand(self.form.path.trim())),
+            &self.form.args,
+        )
+    }
+
+    /// The form rows in use: no Type row when editing, no Type or Prefix row for Linux; Game
+    /// file and Add a folder only for emulators (Add a folder only when adding).
     pub fn form_rows(&self) -> Vec<usize> {
         let (editing, native) = (self.form.editing.is_some(), self.form_native());
-        (0..FORM_ROWS)
-            .filter(|&i| !((editing || native) && i == F_TYPE) && !(native && i == F_PREFIX))
+        let emu = self.form_emulator().is_some();
+        FORM_ORDER
+            .into_iter()
+            .filter(|&i| match i {
+                F_TYPE => !editing && !native,
+                F_PREFIX => !native,
+                F_ROM => native && (emu || !self.form.rom.trim().is_empty()),
+                F_SCAN => emu && !editing,
+                _ => true,
+            })
             .collect()
+    }
+
+    /// Where to start looking for game files.
+    fn rom_start(&self) -> PathBuf {
+        self.settings
+            .rom_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"))
     }
 
     pub(crate) fn form_submit(&mut self) {
@@ -3144,7 +3238,23 @@ impl App {
             );
         }
         let args = f.args.trim().to_string();
+        let rom = Some(f.rom.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(shellexpand(s)));
+        if let Some(r) = rom.as_ref().filter(|r| !r.is_file()) {
+            return self.error(
+                "Missing game file",
+                format!("File not found:\n{}", r.display()),
+            );
+        }
         let mut name = f.name.trim().to_string();
+        if let Some(r) = rom.as_ref().filter(|_| name.is_empty()) {
+            name = crate::roms::clean_name(
+                &r.file_stem()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default(),
+            );
+        }
         if name.is_empty() {
             name = match crate::native::flatpak_id(&path, &args) {
                 Some(id) => id.rsplit('.').next().unwrap_or(&id).to_string(),
@@ -3168,6 +3278,7 @@ impl App {
             g.name = name.clone();
             g.exe = path.clone();
             g.args = args.clone();
+            g.rom = rom.clone();
             g.runner = PathBuf::new();
             g.runner_kind = RunnerKind::Native;
             g.prefix = PathBuf::new();
@@ -3205,6 +3316,100 @@ impl App {
         self.detail_sel = 0;
         self.screen = Screen::Details;
         self.toast(format!("Added {}", name), false);
+    }
+
+    fn remember_rom_dir(&mut self, dir: Option<&Path>) {
+        if let Some(d) = dir.filter(|d| self.settings.rom_dir.as_deref() != Some(*d)) {
+            self.settings.rom_dir = Some(d.to_path_buf());
+            self.save_settings();
+        }
+    }
+
+    /// Looks for the form's emulator's games in `dir` and lists them to add.
+    fn scan_roms(&mut self, dir: &Path) -> Option<Modal> {
+        let emulator = self.form_emulator()?;
+        self.remember_rom_dir(Some(dir));
+        let known: Vec<PathBuf> = self
+            .library
+            .games
+            .iter()
+            .filter_map(|g| g.rom.clone())
+            .collect();
+        let games = crate::roms::scan(dir, emulator.exts, &known);
+        if games.is_empty() {
+            self.error(
+                "No games found",
+                format!(
+                    "No {} games that aren't in the library yet are in {} or the folders inside it (looked for .{}).",
+                    emulator.name,
+                    dir.display(),
+                    emulator.exts.join(", .")
+                ),
+            );
+            return self.modal.take();
+        }
+        Some(Modal::RomScan {
+            emulator,
+            picked: vec![true; games.len()],
+            games,
+            category: true,
+            sel: 0,
+        })
+    }
+
+    /// Adds the picked games of a folder, one entry each, using the form's emulator.
+    fn add_rom_games(
+        &mut self,
+        emulator: &crate::native::Emulator,
+        games: &[crate::roms::RomGame],
+        category: bool,
+    ) {
+        let f = self.form.clone();
+        let exe = PathBuf::from(shellexpand(f.path.trim()));
+        let mut cats = f.categories.clone();
+        if category && !cats.iter().any(|c| c == emulator.category) {
+            cats.push(emulator.category.to_string());
+        }
+        let icon = Some(f.icon.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(shellexpand(s)));
+        let mut first = None;
+        for rg in games {
+            let g = Game {
+                id: library::new_id(),
+                name: rg.name.clone(),
+                exe: exe.clone(),
+                args: f.args.trim().to_string(),
+                rom: Some(rg.path.clone()),
+                runner_kind: RunnerKind::Native,
+                categories: cats.clone(),
+                icon: icon.clone(),
+                added: library::now(),
+                ..Default::default()
+            };
+            first.get_or_insert(g.id.clone());
+            self.library.games.push(g);
+        }
+        self.save_library();
+        self.filter.clear();
+        self.screen = Screen::Library;
+        if let Some(id) = first {
+            self.select_game_id(&id);
+        }
+        self.toast(
+            format!(
+                "Added {} {} game{}{}",
+                games.len(),
+                emulator.name,
+                if games.len() == 1 { "" } else { "s" },
+                if category {
+                    format!(" under {}", emulator.category)
+                } else {
+                    String::new()
+                }
+            ),
+            false,
+        );
     }
 
     fn finish_install(&mut self, mut draft: Game, exe: PathBuf) {
@@ -3384,6 +3589,29 @@ impl App {
             (Modal::PresetPick { entries, sel }, Hit::ListRow(i)) => {
                 let m = Modal::PresetPick { entries, sel: i };
                 if sel == i {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
+            (
+                Modal::RomScan {
+                    emulator,
+                    games,
+                    picked,
+                    category,
+                    sel,
+                },
+                Hit::ListRow(i),
+            ) => {
+                let m = Modal::RomScan {
+                    emulator,
+                    games,
+                    picked,
+                    category,
+                    sel: i,
+                };
+                if sel == i || i > 0 {
                     self.modal_action(m, Action::Select)
                 } else {
                     Some(m)
@@ -3921,6 +4149,56 @@ impl App {
                 }
                 Some(Modal::PresetPick { entries, sel })
             }
+            Modal::RomScan {
+                emulator,
+                games,
+                mut picked,
+                mut category,
+                mut sel,
+            } => {
+                let n = games.len() + 2;
+                match a {
+                    Action::Up | Action::BackTab => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::PageUp => sel = sel.saturating_sub(10),
+                    Action::PageDown => sel = (sel + 10).min(n - 1),
+                    Action::Home => sel = 0,
+                    Action::End => sel = n - 1,
+                    Action::Back | Action::Quit => return None,
+                    Action::Select | Action::Char(' ') if sel == 0 => {
+                        let chosen: Vec<crate::roms::RomGame> = games
+                            .iter()
+                            .zip(&picked)
+                            .filter(|(_, p)| **p)
+                            .map(|(g, _)| g.clone())
+                            .collect();
+                        if chosen.is_empty() {
+                            self.toast("Tick at least one game", true);
+                        } else {
+                            self.add_rom_games(emulator, &chosen, category);
+                            return None;
+                        }
+                    }
+                    Action::Select | Action::Char(' ') if sel == 1 => category = !category,
+                    Action::Select | Action::Char(' ') => {
+                        if let Some(p) = picked.get_mut(sel - 2) {
+                            *p = !*p;
+                        }
+                    }
+                    Action::Char('a') => {
+                        let all = picked.iter().all(|p| *p);
+                        picked.iter_mut().for_each(|p| *p = !all);
+                    }
+                    _ => {}
+                }
+                Some(Modal::RomScan {
+                    emulator,
+                    games,
+                    picked,
+                    category,
+                    sel,
+                })
+            }
             Modal::AppPick { found, mut sel } => {
                 let n = found.len() + 1; // + "Browse…"
                 match a {
@@ -3946,7 +4224,7 @@ impl App {
                         if self.form.name.trim().is_empty() {
                             self.form.name = fd.name.clone();
                         }
-                        self.form.focus = F_ARGS;
+                        self.form.focus = if fd.emulator.is_some() { F_ROM } else { F_ARGS };
                         return None;
                     }
                     _ => {}
@@ -4090,6 +4368,29 @@ impl App {
                 self.form.icon = p.display().to_string();
                 self.images.invalidate(&p);
             }
+            PickTarget::FormRom => {
+                // The name follows the game file unless it was typed in.
+                let auto = self.form.name.trim().is_empty()
+                    || self
+                        .form_emulator()
+                        .is_some_and(|e| self.form.name == e.name)
+                    || Some(self.form.name.trim())
+                        == Path::new(self.form.rom.trim())
+                            .file_stem()
+                            .map(|s| crate::roms::clean_name(&s.to_string_lossy()))
+                            .as_deref();
+                if auto {
+                    self.form.name = crate::roms::clean_name(
+                        &p.file_stem()
+                            .map(|s| s.to_string_lossy())
+                            .unwrap_or_default(),
+                    );
+                }
+                self.form.rom = p.display().to_string();
+                self.remember_rom_dir(p.parent());
+                self.form.focus = F_SAVE;
+            }
+            PickTarget::RomFolder => return self.scan_roms(&p),
             PickTarget::FormPrefix => self.form.prefix = p.display().to_string(),
             PickTarget::InstalledExe(draft) => self.finish_install(*draft, p),
             PickTarget::Game(t) => return self.game_pick_done(t, p),
@@ -6842,7 +7143,7 @@ exit 0
             .find(|g| g.name == "DuckStation")
             .expect("added")
             .clone();
-        assert_eq!(app.runner_text(&d), "Flatpak (org.duckstation.DuckStation)");
+        assert_eq!(app.runner_text(&d), "DuckStation (Flatpak)");
         run(&mut app, &d.id);
         let ran = fs::read_to_string(&out).unwrap();
         assert!(
@@ -6868,6 +7169,114 @@ exit 0
         );
         std::env::set_var("PATH", old_path);
         std::env::remove_var("PLAY_KILLER_FLATPAK_DIRS");
+    }
+
+    #[test]
+    fn emulator_games_and_rom_folders() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut app = test_app("roms");
+        let _env = env_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let base = app.paths.data.join("roms");
+        let bin = base.join("bin");
+        let roms = base.join("PS1 games");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(roms.join("Spyro")).unwrap();
+        let out = base.join("args.txt");
+        let emu = bin.join("duckstation-qt");
+        fs::write(
+            &emu,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > '{}'\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&emu, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            roms.join("Spyro/Spyro the Dragon (USA).cue"),
+            "FILE \"Spyro the Dragon (USA).bin\" BINARY\n",
+        )
+        .unwrap();
+        fs::write(roms.join("Spyro/Spyro the Dragon (USA).bin"), "x").unwrap();
+        for n in 1..=2 {
+            fs::write(
+                roms.join(format!("Parasite Eve (USA) (Disc {}).chd", n)),
+                "x",
+            )
+            .unwrap();
+        }
+        fs::write(roms.join("Ridge Racer (USA).chd"), "x").unwrap();
+
+        // One game: the emulator, then its game file; the name follows the file.
+        app.open_form(None);
+        app.form.runner = app.runners.len();
+        app.form.path = emu.display().to_string();
+        app.form.name = "DuckStation".into();
+        assert!(app.form_rows().contains(&F_ROM) && app.form_rows().contains(&F_SCAN));
+        let rom = roms.join("Ridge Racer (USA).chd");
+        assert!(app.pick_done(PickTarget::FormRom, rom.clone()).is_none());
+        assert_eq!(app.form.name, "Ridge Racer");
+        assert_eq!(app.settings.rom_dir.as_deref(), Some(roms.as_path()));
+        app.form_submit();
+        assert!(app.modal.is_none());
+        let g = app
+            .library
+            .games
+            .iter()
+            .find(|g| g.name == "Ridge Racer")
+            .unwrap()
+            .clone();
+        assert_eq!(g.rom.as_deref(), Some(rom.as_path()));
+        assert_eq!(app.runner_text(&g), "DuckStation");
+        app.launch(&g.id);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.running.contains_key(&g.id) && Instant::now() < deadline {
+            if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                app.on_event(ev);
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(&out)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["-batch", "-fullscreen", "--", rom.to_str().unwrap()]
+        );
+
+        // A folder: the rest are listed (not Ridge Racer, already added); one is left out.
+        app.open_form(None);
+        app.form.runner = app.runners.len();
+        app.form.path = emu.display().to_string();
+        let Some(Modal::RomScan { games, .. }) = app.pick_done(PickTarget::RomFolder, roms.clone())
+        else {
+            panic!("no scan results");
+        };
+        let names: Vec<(&str, usize)> = games.iter().map(|g| (g.name.as_str(), g.discs)).collect();
+        assert_eq!(names, [("Parasite Eve", 2), ("Spyro the Dragon", 1)]);
+        app.modal = app.pick_done(PickTarget::RomFolder, roms.clone());
+        app.dispatch(Action::Down);
+        app.dispatch(Action::Down);
+        app.dispatch(Action::Down);
+        app.dispatch(Action::Select); // untick Spyro
+        app.dispatch(Action::Home);
+        app.dispatch(Action::Select);
+        assert!(app.modal.is_none());
+        let added: Vec<&Game> = app
+            .library
+            .games
+            .iter()
+            .filter(|g| g.name == "Parasite Eve" || g.name == "Spyro the Dragon")
+            .collect();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].categories, ["PlayStation"]);
+        assert!(added[0]
+            .rom
+            .as_ref()
+            .unwrap()
+            .ends_with("Parasite Eve (USA) (Disc 1).chd"));
+        assert_eq!(app.screen, Screen::Library);
     }
 
     #[test]

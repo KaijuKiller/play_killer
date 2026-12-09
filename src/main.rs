@@ -20,6 +20,7 @@ mod mapper;
 mod mapperd;
 mod mods;
 mod native;
+mod roms;
 mod runners;
 mod saves;
 mod savescfg;

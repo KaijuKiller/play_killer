@@ -588,6 +588,12 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
         (Some(Modal::AppPick { .. }), _) => {
             vec![("↑↓", "Move"), ("Enter", "Pick"), ("Esc", "Cancel")]
         }
+        (Some(Modal::RomScan { .. }), _) => vec![
+            ("↑↓", "Move"),
+            ("Enter/Space", "Tick"),
+            ("A", "All/none"),
+            ("Esc", "Cancel"),
+        ],
         (Some(Modal::Runtimes { .. }), _) => {
             vec![("↑↓", "Move"), ("Enter/Space", "Tick"), ("Esc", "Cancel")]
         }
@@ -1416,6 +1422,12 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
             label(if native { "Command" } else { "Executable" }),
             value(truncate_left(&command, pw)),
         ]));
+        if let Some(r) = g.rom.as_ref().filter(|_| native) {
+            lines.push(Line::from(vec![
+                label("Game file"),
+                value(truncate_left(&r.display().to_string(), pw)),
+            ]));
+        }
         if !native {
             lines.push(Line::from(vec![
                 label("Prefix"),
@@ -2019,7 +2031,7 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
     let rows: Vec<usize> = app
         .form_rows()
         .into_iter()
-        .filter(|&i| i < F_SAVE)
+        .filter(|&i| i != F_SAVE && i != F_CANCEL)
         .collect();
     let avail = inner.height.saturating_sub(rh + 3);
     let fit = (avail / step).max(1) as usize;
@@ -2093,6 +2105,16 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
                 "press Enter to browse for an .exe / .msi",
             ),
             F_RUNNER => ("Runner", format!("◀ {} ▶", runner_label), ""),
+            F_ROM => (
+                "Game file",
+                form.rom.clone(),
+                "Enter: pick a disc image or ROM — empty opens the emulator itself",
+            ),
+            F_SCAN => (
+                "Many games",
+                String::new(),
+                "Enter: add every game in a folder, one entry each",
+            ),
             F_PREFIX => ("Prefix", form.prefix.clone(), auto_prefix.as_str()),
             F_ARGS => ("Arguments", form.args.clone(), "optional launch arguments"),
             F_DESC => (
@@ -3716,7 +3738,10 @@ pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
                 h,
             )
         }
-        Modal::FilePicker(_) | Modal::ExePick { .. } | Modal::AppPick { .. } => centered(
+        Modal::FilePicker(_)
+        | Modal::ExePick { .. }
+        | Modal::AppPick { .. }
+        | Modal::RomScan { .. } => centered(
             area,
             (area.width * 4 / 5).max(40),
             (area.height * 4 / 5).max(10),
@@ -4514,6 +4539,86 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 .collect();
             draw_list(f, app, inner, &items, sel, true);
         }
+        Modal::RomScan {
+            emulator,
+            games,
+            picked,
+            category,
+            sel,
+        } => {
+            let block = panel(&t, format!(" Add {} games ", emulator.name))
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let [list, _, help] = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(2),
+            ])
+            .areas(inner);
+            let dim = Style::new().fg(t.dim);
+            let tick = |on: bool| {
+                Span::styled(
+                    if on { "[x] " } else { "[ ] " },
+                    Style::new().fg(if on { t.accent } else { t.dim }),
+                )
+            };
+            let n = picked.iter().filter(|p| **p).count();
+            let mut items: Vec<Line<'static>> = vec![
+                Line::from(Span::styled(
+                    format!(
+                        "+ Add {} game{} to the library",
+                        n,
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    Style::new().fg(t.accent).add_modifier(BOLD),
+                )),
+                Line::from(vec![
+                    tick(category),
+                    Span::raw(format!(
+                        "File them under the category {}",
+                        emulator.category
+                    )),
+                ]),
+            ];
+            let w = (list.width as usize).saturating_sub(4);
+            for (g, on) in games.iter().zip(&picked) {
+                let file = g
+                    .path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut v = vec![
+                    tick(*on),
+                    Span::styled(g.name.clone(), Style::new().fg(t.white)),
+                ];
+                if g.discs > 1 {
+                    v.push(Span::styled(
+                        format!("  {} discs", g.discs),
+                        Style::new().fg(t.accent),
+                    ));
+                }
+                let used: usize = v.iter().map(|s| s.width()).sum();
+                v.push(Span::styled(
+                    format!("  {}", truncate(&file, w.saturating_sub(used + 2))),
+                    dim,
+                ));
+                items.push(Line::from(v));
+            }
+            draw_list(f, app, list, &items, sel, true);
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    "One entry per game, started with this emulator. Multi-disc games start at disc 1 (change discs from the emulator's menu, or use an .m3u playlist). Each entry's saves page shows the emulator's memory cards, shared by all its games.",
+                    dim,
+                ))
+                .wrap(Wrap { trim: true }),
+                help,
+            );
+        }
         Modal::AppPick { found, sel } => {
             let block = panel(&t, " Pick an installed emulator or app ".into())
                 .style(Style::new().bg(t.surface).fg(t.fg));
@@ -4615,6 +4720,10 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
             let what = match fp.target {
                 PickTarget::FormPath => "Choose an executable or installer",
                 PickTarget::FormIcon => "Choose an icon image",
+                PickTarget::FormRom => "Choose the game file (disc image or ROM)",
+                PickTarget::RomFolder => {
+                    "Choose the folder with your games (press . to use the current folder)"
+                }
                 PickTarget::FormPrefix => {
                     "Choose a prefix folder (press . to use the current folder)"
                 }
@@ -4922,6 +5031,53 @@ pub(crate) mod tests {
         app.form.args = "run org.duckstation.DuckStation".into();
         app.form.focus = crate::app::F_RUNNER;
         shot(&mut app, "form-linux", 150, 40);
+        // One game for an emulator, and a folder of them.
+        app.form.name = "Spyro the Dragon".into();
+        app.form.rom =
+            "/home/you/Games/PS1/Spyro the Dragon (USA)/Spyro the Dragon (USA).cue".into();
+        app.form.focus = crate::app::F_ROM;
+        shot(&mut app, "form-emulator", 150, 40);
+        let rom = |name: &str, file: &str, discs| crate::roms::RomGame {
+            name: name.into(),
+            path: std::path::PathBuf::from("/home/you/Games/PS1").join(file),
+            discs,
+        };
+        let games = vec![
+            rom("Ape Escape", "Ape Escape (USA).chd", 1),
+            rom("Crash Bandicoot", "Crash Bandicoot (USA).chd", 1),
+            rom(
+                "Final Fantasy VII",
+                "Final Fantasy VII (USA) (Disc 1).chd",
+                3,
+            ),
+            rom("Metal Gear Solid", "Metal Gear Solid (USA).m3u", 1),
+            rom("Ridge Racer (Europe)", "Ridge Racer (Europe).chd", 1),
+            rom("Ridge Racer (USA)", "Ridge Racer (USA).chd", 1),
+            rom(
+                "Spyro the Dragon",
+                "Spyro the Dragon (USA)/Spyro the Dragon (USA).cue",
+                1,
+            ),
+            rom(
+                "The Legend of Dragoon",
+                "Legend of Dragoon, The (USA) (Disc 1).chd",
+                4,
+            ),
+            rom(
+                "Tony Hawk's Pro Skater 2",
+                "Tony Hawk's Pro Skater 2 (USA).chd",
+                1,
+            ),
+        ];
+        app.modal = Some(Modal::RomScan {
+            emulator: crate::native::emulator("duckstation").unwrap(),
+            picked: (0..games.len()).map(|i| i != 4).collect(),
+            games,
+            category: true,
+            sel: 5,
+        });
+        shot(&mut app, "rom-scan", 150, 40);
+        app.modal = None;
         let found =
             |name: &str, how: &'static str, exe: &str, args: &str, emu: Option<&'static str>| {
                 crate::native::Found {

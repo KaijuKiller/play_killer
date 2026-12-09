@@ -19,7 +19,7 @@ It never connects to a game store: you add your own installers and executables.
   Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
 - **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
   An installer runs in its own prefix. When it finishes, play_killer scans the prefix and asks which installed `.exe` the Play button should launch.
-- **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (Dolphin, DuckStation, PPSSPP, Flycast, PCSX2) and other Flatpak apps and AppImages are listed to pick from (see below).
+- **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (Dolphin, DuckStation, PPSSPP, Flycast, PCSX2) and other Flatpak apps and AppImages are listed to pick from. Each emulator game can be its own library entry, and a whole folder of games can be added at once (see below).
 - **Saves.** The **▣ Saves** button (top right, and on each game's page) lists every game's save folders and backs them up as `.zip` files: by hand, for all games at once, or automatically after each session. Restoring a backup first backs up what's there. Emulators' memory cards and save states are known; Wine/Proton games' save folders are found after you play (see below).
 - **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, **Saves**, the controller profile, the last log and **Uninstall**.
 - **Proton options & Mods** per game: environment variables, DLL overrides, winecfg, runtimes through winetricks, extra launch options, running other programs in the game's prefix, and one-click switches for mod loaders (see below).
@@ -232,6 +232,35 @@ With Linux chosen, **Enter on Program** lists what's installed:
 Picking one fills in the program, the arguments and the name. Add more arguments after them, for example a game to start (`-batch -- '/roms/My Game.chd'` for DuckStation). Linux entries get the library, categories, covers, playtime, extra launch options, environment variables (on their **Linux options** page), in-game controller remapping and the logs like any game. Prefixes, DLL overrides, winecfg and winetricks don't apply to them.
 
 Before starting, play_killer checks that the program exists and is executable, that a Flatpak app is installed, and that it isn't a Windows program. If one stops right away, it explains common causes such as a missing library or FUSE.
+
+### Emulator games
+
+With a known emulator chosen, the form gets two more rows:
+- **Game file**: Enter picks a disc image or ROM (only the kinds that emulator opens are listed). The entry then starts that game, and its name follows the file: `Legend of Zelda, The - Twilight Princess (USA) [!].rvz` becomes *The Legend of Zelda - Twilight Princess*. Left empty, the entry opens the emulator itself.
+- **Many games**: Enter picks a folder, and every game in it (and up to three folders deep) is listed with a tick box, to add as one entry each, optionally filed under a category for the system. Games already in the library aren't listed again.
+
+![A game file for DuckStation](docs/screenshots/form-emulator.png)
+
+![Adding a folder of games](docs/screenshots/rom-scan.png)
+
+The folder scan:
+- lists a `.cue`, `.gdi` or `.m3u` once, not the track or disc files it refers to;
+- makes the discs of a multi-disc game (`(Disc 1)`, `(Disc 2)`…) one entry that starts disc 1; change discs from the emulator's menu, or make an `.m3u` playlist of them and add that instead;
+- keeps the region in the name when two releases of one game would otherwise look the same, e.g. *Ridge Racer (USA)* and *Ridge Racer (Europe)*.
+
+The game starts with the emulator's own options for that:
+
+| Emulator | Started as | Game files |
+|---|---|---|
+| Dolphin | `-b -e <file>` | .iso .gcm .gcz .rvz .wbfs .wia .ciso .tgc .dol .elf .wad |
+| DuckStation | `-batch -fullscreen -- <file>` | .cue .chd .m3u .pbp .iso .img .ecm .mds .bin .exe .psexe |
+| PPSSPP | `--fullscreen <file>` | .iso .cso .chd .pbp .elf .prx |
+| Flycast | `<file>` | .cdi .gdi .chd .cue .m3u .zip .7z .lst |
+| PCSX2 | `-batch -fullscreen -- <file>` | .iso .chd .cso .zso .gz .cue .m3u .elf .mdf .bin |
+
+To start a game differently, put `{rom}` in the **Arguments** where the file should go; the arguments are then used as they are (e.g. `run org.DolphinEmu.dolphin-emu -e {rom}` without batch mode). A Flatpak emulator is also given read access to the game file's folder (`--filesystem=<folder>:ro`), which its sandbox may otherwise hide. Launch options that use the same emulator start the same game file.
+
+Every entry for an emulator shares that emulator's memory cards and save states, so each one's **Saves** page shows (and backs up) the same folders.
 
 ## Saves & backups
 

@@ -23,6 +23,13 @@ pub struct Emulator {
     pub bins: &'static [&'static str],
     /// Lower-case text an AppImage of it has in its file name.
     pub appimage: &'static str,
+    /// Arguments put before a game file to start it (`{rom}` in a game's arguments places the
+    /// file somewhere else instead).
+    pub rom_args: &'static [&'static str],
+    /// Game file extensions it opens, lower case.
+    pub exts: &'static [&'static str],
+    /// Category its games are filed under when a folder of them is added.
+    pub category: &'static str,
 }
 
 pub const EMULATORS: &[Emulator] = &[
@@ -33,6 +40,11 @@ pub const EMULATORS: &[Emulator] = &[
         flatpak: "org.DolphinEmu.dolphin-emu",
         bins: &["dolphin-emu"],
         appimage: "dolphin",
+        rom_args: &["-b", "-e"],
+        exts: &[
+            "iso", "gcm", "gcz", "rvz", "wbfs", "wia", "ciso", "tgc", "dol", "elf", "wad",
+        ],
+        category: "GameCube & Wii",
     },
     Emulator {
         key: "duckstation",
@@ -41,6 +53,11 @@ pub const EMULATORS: &[Emulator] = &[
         flatpak: "org.duckstation.DuckStation",
         bins: &["duckstation-qt", "duckstation"],
         appimage: "duckstation",
+        rom_args: &["-batch", "-fullscreen", "--"],
+        exts: &[
+            "cue", "chd", "m3u", "pbp", "iso", "img", "ecm", "mds", "bin", "exe", "psexe",
+        ],
+        category: "PlayStation",
     },
     Emulator {
         key: "ppsspp",
@@ -49,6 +66,9 @@ pub const EMULATORS: &[Emulator] = &[
         flatpak: "org.ppsspp.PPSSPP",
         bins: &["PPSSPPSDL", "ppsspp", "PPSSPPQt"],
         appimage: "ppsspp",
+        rom_args: &["--fullscreen"],
+        exts: &["iso", "cso", "chd", "pbp", "elf", "prx"],
+        category: "PSP",
     },
     Emulator {
         key: "flycast",
@@ -57,6 +77,9 @@ pub const EMULATORS: &[Emulator] = &[
         flatpak: "org.flycast.Flycast",
         bins: &["flycast"],
         appimage: "flycast",
+        rom_args: &[],
+        exts: &["cdi", "gdi", "chd", "cue", "m3u", "zip", "7z", "lst"],
+        category: "Dreamcast",
     },
     Emulator {
         key: "pcsx2",
@@ -65,6 +88,11 @@ pub const EMULATORS: &[Emulator] = &[
         flatpak: "net.pcsx2.PCSX2",
         bins: &["pcsx2-qt", "pcsx2"],
         appimage: "pcsx2",
+        rom_args: &["-batch", "-fullscreen", "--"],
+        exts: &[
+            "iso", "chd", "cso", "zso", "gz", "cue", "m3u", "elf", "mdf", "bin",
+        ],
+        category: "PlayStation 2",
     },
 ];
 
@@ -270,8 +298,22 @@ pub fn appimage_name(file: &str) -> String {
     }
 }
 
-/// How a Linux program is started, for display: "Flatpak (org.x.Y)", "AppImage", "Linux program".
+/// How a Linux program is started, for display: "DuckStation (Flatpak)", "Flatpak (org.x.Y)",
+/// "AppImage", "Linux program".
 pub fn describe(exe: &Path, args: &str) -> String {
+    if let Some(e) = which_emulator(exe, args) {
+        let how = if flatpak_id(exe, args).is_some() {
+            " (Flatpak)"
+        } else if exe
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("appimage"))
+        {
+            " (AppImage)"
+        } else {
+            ""
+        };
+        return format!("{}{}", e.name, how);
+    }
     if let Some(id) = flatpak_id(exe, args) {
         format!("Flatpak ({})", id)
     } else if exe
@@ -282,6 +324,44 @@ pub fn describe(exe: &Path, args: &str) -> String {
     } else {
         "Linux program".into()
     }
+}
+
+/// The arguments that start a game: `args` with the game file added. Emulators get their own
+/// arguments before the file (or the file goes where `{rom}` is), and a Flatpak app is allowed
+/// to read the file's folder, which its sandbox may otherwise hide.
+pub fn game_args(exe: &Path, args: &str, rom: Option<&Path>) -> Vec<String> {
+    let mut a = library::split_args(args);
+    let Some(rom) = rom.filter(|r| !r.as_os_str().is_empty()) else {
+        return a;
+    };
+    let file = rom.display().to_string();
+    if a.iter().any(|x| x == "{rom}") {
+        for x in a.iter_mut().filter(|x| *x == "{rom}") {
+            x.clone_from(&file);
+        }
+    } else {
+        if let Some(e) = which_emulator(exe, args) {
+            a.extend(e.rom_args.iter().map(|s| s.to_string()));
+        }
+        a.push(file);
+    }
+    if flatpak_id(exe, args).is_some() {
+        if let Some(dir) = rom.parent().filter(|d| !d.as_os_str().is_empty()) {
+            a.insert(1, format!("--filesystem={}:ro", dir.display()));
+        }
+    }
+    a
+}
+
+/// What would stop a game file from opening.
+pub fn rom_problems(rom: &Path) -> Vec<Problem> {
+    if rom.is_file() {
+        return vec![];
+    }
+    vec![Problem::err(
+        format!("The game file doesn't exist: {}", rom.display()),
+        "Was it moved, renamed or on a drive that isn't mounted? Press E on the game and pick the file again.",
+    )]
 }
 
 /// The command that runs a Linux program.
@@ -513,6 +593,38 @@ mod tests {
         assert!(which_emulator(Path::new("/usr/bin/vim"), "").is_none());
         assert_eq!(appimage_name("Some_App-1.2.3-x86_64.AppImage"), "Some App");
         assert_eq!(appimage_name("tool.AppImage"), "tool");
+    }
+
+    #[test]
+    fn game_file_arguments() {
+        let fp = Path::new("flatpak");
+        let rom = Path::new("/games/ps1/Spyro (USA).cue");
+        assert_eq!(
+            game_args(fp, "run org.duckstation.DuckStation", Some(rom)),
+            [
+                "run",
+                "--filesystem=/games/ps1:ro",
+                "org.duckstation.DuckStation",
+                "-batch",
+                "-fullscreen",
+                "--",
+                "/games/ps1/Spyro (USA).cue"
+            ]
+        );
+        assert_eq!(
+            game_args(
+                Path::new("/usr/bin/dolphin-emu"),
+                "-u '/my dir' -e {rom}",
+                Some(rom)
+            ),
+            ["-u", "/my dir", "-e", "/games/ps1/Spyro (USA).cue"]
+        );
+        assert_eq!(
+            game_args(Path::new("/usr/bin/flycast"), "", Some(rom)),
+            ["/games/ps1/Spyro (USA).cue"]
+        );
+        assert_eq!(game_args(Path::new("/usr/bin/vim"), "-R", None), ["-R"]);
+        assert!(!rom_problems(rom).is_empty());
     }
 
     #[test]

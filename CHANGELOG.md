@@ -9,6 +9,10 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   Flycast, PCSX2), other Flatpak apps and AppImages.
 - Linux entries get checks before launch (missing or non-executable program, Flatpak app not
   installed, a Windows program, FUSE for AppImages) and explanations when they stop right away.
+- **Emulator games**: a game file (disc image or ROM) on an emulator entry makes it start that
+  game, named after the file. *Many games* adds every game in a folder at once, one entry each,
+  with track files and extra discs left out and an optional category for the system.
+  Flatpak emulators are given read access to the game's folder.
 - **Saves**: a new screen (top bar, and on each game's page) lists every game's save locations
   and backs them up as `.zip` files, by hand, for all games at once, or after each session
   (keeping the newest 10 by default). Restoring a backup first backs up what's there.

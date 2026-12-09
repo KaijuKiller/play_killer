@@ -47,6 +47,9 @@ pub struct Game {
     pub saves_hidden: Vec<PathBuf>,
     /// Don't back up the saves automatically after each session.
     pub no_auto_backup: bool,
+    /// For an emulator: the game file (disc image, ROM…) it starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rom: Option<PathBuf>,
 }
 
 /// A folder or file holding a game's saves.

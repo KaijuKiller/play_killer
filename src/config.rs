@@ -100,6 +100,8 @@ pub struct Settings {
     pub saves_dir: Option<PathBuf>,
     /// Automatic backups kept per game.
     pub saves_keep: usize,
+    /// The folder game files were last picked from.
+    pub rom_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -119,6 +121,7 @@ impl Default for Settings {
             collapsed: Vec::new(),
             saves_dir: None,
             saves_keep: 10,
+            rom_dir: None,
         }
     }
 }
