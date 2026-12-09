@@ -5600,9 +5600,9 @@ impl App {
                 v.extend(mapper::PHYS_BUTTONS.iter().map(|b| IgRow::Button(*b)));
             }
             1 => {
-                for s in 0..2 {
+                for (s, st) in p.sticks.iter().enumerate() {
                     v.extend([IgRow::StickMode(s)]);
-                    if p.sticks[s].mode != mapper::StickMode::Off {
+                    if st.mode != mapper::StickMode::Off {
                         v.extend([
                             IgRow::StickDz(s),
                             IgRow::StickSens(s),
@@ -5610,24 +5610,24 @@ impl App {
                             IgRow::StickInvert(s),
                         ]);
                     }
-                    if p.sticks[s].mode == mapper::StickMode::Buttons {
+                    if st.mode == mapper::StickMode::Buttons {
                         v.extend((0..4).map(|d| IgRow::StickDir(s, d)));
                     }
                 }
-                for s in 0..2 {
+                for (s, tr) in p.triggers.iter().enumerate() {
                     v.push(IgRow::TrigMode(s));
-                    if p.triggers[s].mode == mapper::TriggerMode::Buttons {
+                    if tr.mode == mapper::TriggerMode::Buttons {
                         v.extend([IgRow::TrigThr(s), IgRow::TrigSoft(s), IgRow::TrigFull(s)]);
                     }
                 }
             }
             2 => {
-                for t in 0..2 {
+                for (t, tp) in p.touch.iter().enumerate() {
                     v.push(IgRow::TouchMode(t));
-                    if p.touch[t].mode != mapper::TouchMode::Off {
+                    if tp.mode != mapper::TouchMode::Off {
                         v.push(IgRow::TouchSens(t));
                     }
-                    if p.touch[t].mode == mapper::TouchMode::Buttons {
+                    if tp.mode == mapper::TouchMode::Buttons {
                         v.extend((0..4).map(|d| IgRow::TouchDir(t, d)));
                     }
                 }

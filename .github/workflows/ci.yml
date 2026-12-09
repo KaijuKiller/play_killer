@@ -38,13 +38,13 @@ jobs:
       - run: cargo test --locked --features static-sdl
 
   msrv:
-    name: Minimum Rust version (1.88)
+    name: Minimum Rust version (1.93)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: System libraries
         run: sudo apt-get update && sudo apt-get install -y $SDL3_BUILD_DEPS
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.93
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --features static-sdl
 
