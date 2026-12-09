@@ -20,7 +20,8 @@ It never connects to a game store: you add your own installers and executables.
 - **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
   An installer runs in its own prefix. When it finishes, play_killer scans the prefix and asks which installed `.exe` the Play button should launch.
 - **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (Dolphin, DuckStation, PPSSPP, Flycast, PCSX2) and other Flatpak apps and AppImages are listed to pick from (see below).
-- **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, the controller profile, the last log and **Uninstall**.
+- **Saves.** The **▣ Saves** button (top right, and on each game's page) lists every game's save folders and backs them up as `.zip` files: by hand, for all games at once, or automatically after each session. Restoring a backup first backs up what's there. Emulators' memory cards and save states are known; Wine/Proton games' save folders are found after you play (see below).
+- **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, **Saves**, the controller profile, the last log and **Uninstall**.
 - **Proton options & Mods** per game: environment variables, DLL overrides, winecfg, runtimes through winetricks, extra launch options, running other programs in the game's prefix, and one-click switches for mod loaders (see below).
   Uninstall can also delete the prefix, but only for prefixes play_killer created. With SteamGridDB enabled there's also a **Customize Cover** button.
 - **⚙ Options** (the red gear button, top right):
@@ -232,6 +233,36 @@ Picking one fills in the program, the arguments and the name. Add more arguments
 
 Before starting, play_killer checks that the program exists and is executable, that a Flatpak app is installed, and that it isn't a Windows program. If one stops right away, it explains common causes such as a missing library or FUSE.
 
+## Saves & backups
+
+**▣ Saves** in the top bar opens every game's saves. It shows where backups go (change it with Enter), how many automatic backups to keep per game (←→, 10 by default; ones made by hand are never removed), **Back up all games now**, and each game with its save locations, their size and the last backup. Enter on a game, or **Saves** on its page, opens that game's saves.
+
+![Every game's saves](docs/screenshots/saves.png)
+
+A game's saves page lists:
+- **Save locations.** Each is marked by where it came from:
+  - *emulator*: known folders for emulators added as Linux programs, inside the Flatpak sandbox (`~/.var/app/<id>/…`) or in `~/.config` / `~/.local/share`:
+
+    | Emulator | Saved |
+    |---|---|
+    | Dolphin | `dolphin-emu/GC` (memory cards & saves), `dolphin-emu/Wii` (NAND saves), `dolphin-emu/StateSaves` |
+    | DuckStation | `duckstation/memcards`, `duckstation/savestates` |
+    | PPSSPP | `ppsspp/PSP/SAVEDATA`, `ppsspp/PSP/PPSSPP_STATE` |
+    | Flycast | `flycast` (VMU saves & save states) |
+    | PCSX2 | `PCSX2/memcards`, `PCSX2/sstates` |
+
+  - *found*: for Wine and Proton games, play_killer looks at the prefix's `Documents`, `Saved Games` and `AppData` folders before and after each session, and adds the game folders that changed (skipping caches, shader caches, logs and crash dumps).
+  - *added*: **+ Add save folder…** picks one yourself, for example a save folder inside the game's own folder.
+
+  Enter opens a location in your file manager. Del (or E › Remove) stops backing it up; its files aren't touched.
+- **Backups.** **Back up now**, **Back up after playing** (on by default; it runs when a game closes after at least a few seconds) and every backup, newest first. Enter on one restores it, after asking. Restoring replaces each save location with the backup's copy, after saving what was there in a *before a restore* backup. Del (or E › Delete) deletes a backup.
+
+![A game's saves and backups](docs/screenshots/game-saves.png)
+
+Backups can't be made or restored while the game runs. Each backup is a zip with one numbered folder per location and a `manifest.json` that records where each came from, so you can also unpack one by hand.
+
+An emulator's memory cards hold all its games' saves, so every library entry for that emulator backs up the same folders.
+
 ## Proton options & Mods (on each game's page)
 
 Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller) switch between them. Everything here applies to that game only.
@@ -314,6 +345,7 @@ Before starting a game or installer, play_killer checks the setup. If something 
 | Prefixes | `~/.local/share/play_killer/prefixes/<game>/` |
 | Covers & icons | `~/.local/share/play_killer/{covers,icons}/` |
 | Game logs (stdout/stderr) | `~/.local/share/play_killer/logs/<game>.log` |
+| Save backups | `~/.local/share/play_killer/saves/<game>/*.zip` (changeable on the Saves screen) |
 
 **Portable mode:** if a folder named `play_killer_data` sits next to the `play_killer` executable, everything is stored inside it (the portable download ships with one).
 

@@ -184,7 +184,7 @@ fn exists_ci(dir: &Path, name: &str) -> Option<String> {
 }
 
 /// Files under `dir`, as paths relative to it, sorted.
-fn walk(dir: &Path) -> Vec<PathBuf> {
+pub fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {

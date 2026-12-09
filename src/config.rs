@@ -96,6 +96,10 @@ pub struct Settings {
     pub sidebar: bool,
     /// Side-menu sections the user collapsed (category labels; everything is open by default).
     pub collapsed: Vec<String>,
+    /// Where save backups go (None: `<data>/saves`).
+    pub saves_dir: Option<PathBuf>,
+    /// Automatic backups kept per game.
+    pub saves_keep: usize,
 }
 
 impl Default for Settings {
@@ -113,6 +117,8 @@ impl Default for Settings {
             default_runner: None,
             sidebar: true,
             collapsed: Vec::new(),
+            saves_dir: None,
+            saves_keep: 10,
         }
     }
 }

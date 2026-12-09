@@ -9,6 +9,12 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   Flycast, PCSX2), other Flatpak apps and AppImages.
 - Linux entries get checks before launch (missing or non-executable program, Flatpak app not
   installed, a Windows program, FUSE for AppImages) and explanations when they stop right away.
+- **Saves**: a new screen (top bar, and on each game's page) lists every game's save locations
+  and backs them up as `.zip` files, by hand, for all games at once, or after each session
+  (keeping the newest 10 by default). Restoring a backup first backs up what's there.
+- Emulators' memory cards and save states are known (Dolphin, DuckStation, PPSSPP, Flycast,
+  PCSX2, Flatpak or not); Wine/Proton games' save folders are found after you play; any other
+  folder can be added.
 - New icon: the controller inside a screen.
 
 ## [0.8.0]

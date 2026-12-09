@@ -66,6 +66,7 @@ pub enum Hit {
     Tile(usize),
     TopAdd,
     TopProton,
+    TopSaves,
     TopOptions,
     TopSearch,
     Back,
@@ -95,6 +96,7 @@ pub enum Hit {
     /// Game page: the Proton/Wine options and Mods buttons, and an extra launch option.
     GameOpts,
     Mods,
+    Saves,
     LaunchOpt(usize),
     /// A row of the Proton options or Mods page.
     PageRow(usize),
@@ -145,6 +147,17 @@ pub enum AppEvent {
     ModStaged {
         game_id: String,
         result: Result<crate::mods::Staged, String>,
+    },
+    /// Save folders found by comparing the prefix before and after playing.
+    SavesFound {
+        game_id: String,
+        dirs: Vec<PathBuf>,
+    },
+    /// A save backup / restore finished (game None: all games).
+    SavesDone {
+        game_id: Option<String>,
+        result: Result<String, String>,
+        quiet: bool,
     },
     /// A mod job (install, switch on/off, reorder, remove) finished.
     ModsDone {
@@ -211,6 +224,10 @@ pub enum Screen {
     GameOpts,
     /// A game's mod tools.
     Mods,
+    /// Every game's saves and backups.
+    Saves,
+    /// One game's save locations and backups.
+    GameSaves,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,6 +402,18 @@ pub enum ConfirmKind {
     /// What to do with an entry on a game's Proton options / Mods page (the controller's way
     /// to edit or remove one).
     PageEntry(crate::gamecfg::PageRow),
+    /// Restoring a save backup.
+    RestoreSave {
+        game_id: String,
+        path: PathBuf,
+        when: String,
+    },
+    /// Deleting a save backup.
+    DeleteBackup {
+        game_id: String,
+        path: PathBuf,
+        when: String,
+    },
     /// Uninstalling a mod from a game.
     RemoveMod {
         game_id: String,
@@ -510,7 +539,15 @@ impl Modal {
             ConfirmKind::PageEntry(crate::gamecfg::PageRow::Mod(_)) => {
                 vec!["Move up", "Move down", "Rename", "Remove", "Cancel"]
             }
+            ConfirmKind::PageEntry(crate::gamecfg::PageRow::SaveLoc(_)) => {
+                vec!["Open folder", "Remove", "Cancel"]
+            }
+            ConfirmKind::PageEntry(crate::gamecfg::PageRow::Backup(_)) => {
+                vec!["Restore", "Delete", "Cancel"]
+            }
             ConfirmKind::PageEntry(_) => vec!["Remove", "Cancel"],
+            ConfirmKind::RestoreSave { .. } => vec!["Restore", "Cancel"],
+            ConfirmKind::DeleteBackup { .. } => vec!["Delete", "Cancel"],
             ConfirmKind::RemoveMod { .. } => vec!["Remove", "Cancel"],
         }
     }
@@ -951,6 +988,12 @@ pub struct App {
     pub page_mods: crate::mods::ModList,
     /// A mod job running in the background: (game id, what it's doing).
     pub mod_job: Option<(String, String)>,
+    /// A save backup or restore running in the background: what it's doing.
+    pub save_job: Option<String>,
+    /// Save locations (with sizes) and backups of the games shown on the Saves screens.
+    pub save_info: HashMap<String, crate::savescfg::SaveInfo>,
+    /// Where Back on a game's Saves page goes: its game page or the Saves screen.
+    pub saves_return: Screen,
     pub form: Form,
     pub options_sel: usize,
     pub proton: ProtonState,
@@ -1050,6 +1093,9 @@ impl App {
             page_loaders: Vec::new(),
             page_mods: Default::default(),
             mod_job: None,
+            save_job: None,
+            save_info: HashMap::new(),
+            saves_return: Screen::Details,
             form: Form::default(),
             options_sel: 0,
             proton: ProtonState {
@@ -1279,6 +1325,7 @@ impl App {
         if self.settings.proton_downloads {
             v.push(Hit::TopProton);
         }
+        v.push(Hit::TopSaves);
         v.push(Hit::TopOptions);
         v
     }
@@ -1289,7 +1336,13 @@ impl App {
         if let Some(g) = self.detail_game() {
             v.extend((0..g.launch_options.len()).map(Hit::LaunchOpt));
         }
-        v.extend([Hit::GameOpts, Hit::Mods, Hit::Profile, Hit::ViewLog]);
+        v.extend([
+            Hit::GameOpts,
+            Hit::Mods,
+            Hit::Saves,
+            Hit::Profile,
+            Hit::ViewLog,
+        ]);
         if self.settings.steamgriddb {
             v.push(Hit::Cover);
         }
@@ -1363,7 +1416,7 @@ impl App {
         });
     }
 
-    fn save_settings(&mut self) {
+    pub(crate) fn save_settings(&mut self) {
         if let Err(e) = self.settings.save(&self.paths) {
             self.toast(format!("Could not save settings: {}", e), true);
         }
@@ -1457,7 +1510,9 @@ impl App {
             Screen::Proton => self.proton_action(a),
             Screen::Covers => self.covers_action(a),
             Screen::Controls => self.controls_action(a),
-            Screen::GameOpts | Screen::Mods => self.page_action(a),
+            Screen::GameOpts | Screen::Mods | Screen::Saves | Screen::GameSaves => {
+                self.page_action(a)
+            }
         }
     }
 
@@ -1500,6 +1555,7 @@ impl App {
             }
             Hit::TopAdd => self.open_form(None),
             Hit::TopProton => self.open_proton(),
+            Hit::TopSaves => self.open_saves(),
             Hit::TopOptions => self.modal = Some(Modal::Options),
             Hit::TopSearch => {
                 self.screen = Screen::Library;
@@ -1559,6 +1615,11 @@ impl App {
             Hit::Mods => {
                 self.focus_detail(h);
                 self.open_page(Screen::Mods);
+            }
+            Hit::Saves => {
+                self.focus_detail(h);
+                self.saves_return = Screen::Details;
+                self.open_page(Screen::GameSaves);
             }
             Hit::LaunchOpt(i) => {
                 self.focus_detail(h);
@@ -1794,7 +1855,9 @@ impl App {
         match self.screen {
             Screen::Library => {}
             Screen::Details | Screen::Proton => self.screen = Screen::Library,
-            Screen::GameOpts | Screen::Mods => self.page_action(Action::Back),
+            Screen::GameOpts | Screen::Mods | Screen::Saves | Screen::GameSaves => {
+                self.page_action(Action::Back)
+            }
             Screen::Controls => {
                 self.capture = None;
                 self.screen = self.ctl_return;
@@ -2207,6 +2270,12 @@ impl App {
         });
         let virtual_pad = profile.virtual_pad;
         let kind = g.runner_kind;
+        // Wine/Proton games: note the prefix's user folders, to find where the game saves.
+        let save_roots = if tool.is_none() {
+            crate::saves::user_roots(&g)
+        } else {
+            Vec::new()
+        };
 
         self.running.insert(g.id.clone(), Instant::now());
         if let Some(label) = tool {
@@ -2271,11 +2340,22 @@ impl App {
                 });
                 return;
             }
+            let before = crate::saves::snapshot(&save_roots);
             let started = Instant::now();
             match spawn_tracked(&mut cmd, &id, &tx) {
                 Ok(mut child) => {
                     let code = child.wait().ok().and_then(|s| s.code());
                     stop_helper(helper);
+                    if !save_roots.is_empty() {
+                        let after = crate::saves::snapshot(&save_roots);
+                        let dirs = crate::saves::found(&save_roots, &before, &after);
+                        if !dirs.is_empty() {
+                            let _ = tx.send(AppEvent::SavesFound {
+                                game_id: id.clone(),
+                                dirs,
+                            });
+                        }
+                    }
                     let _ = tx.send(AppEvent::GameExited {
                         id,
                         secs: started.elapsed().as_secs(),
@@ -3438,6 +3518,14 @@ impl App {
                                         .map_err(|e| e.to_string()),
                                 });
                             }
+                            (ConfirmKind::RestoreSave { game_id, path, .. }, _) => {
+                                let (g, p) = (game_id.clone(), path.clone());
+                                self.restore_save(&g, p);
+                            }
+                            (ConfirmKind::DeleteBackup { game_id, path, .. }, _) => {
+                                let (g, p) = (game_id.clone(), path.clone());
+                                self.delete_backup(&g, &p);
+                            }
                             (ConfirmKind::RemoveMod { game_id, index, .. }, _) => {
                                 let (g, i) = (game_id.clone(), *index);
                                 self.remove_mod(&g, i);
@@ -4531,6 +4619,12 @@ impl App {
                 }
             }
             AppEvent::ModStaged { game_id, result } => self.mod_staged(game_id, result),
+            AppEvent::SavesFound { game_id, dirs } => self.saves_found(game_id, dirs),
+            AppEvent::SavesDone {
+                game_id,
+                result,
+                quiet,
+            } => self.saves_done(game_id, result, quiet),
             AppEvent::ModsDone { game_id, result } => self.mods_done(game_id, result),
             AppEvent::GameExited { id, secs, code } => {
                 self.running.remove(&id);
@@ -4572,6 +4666,9 @@ impl App {
                     None => return,
                 };
                 self.save_library();
+                if secs >= 5 {
+                    self.auto_backup(&id);
+                }
                 let info = self.run_info.remove(&id);
                 if stopped {
                     return self.toast(format!("{} stopped", name), false);
@@ -4807,7 +4904,7 @@ impl App {
         }
         if matches!(
             self.screen,
-            Screen::Details | Screen::GameOpts | Screen::Mods
+            Screen::Details | Screen::GameOpts | Screen::Mods | Screen::GameSaves
         ) && self.detail_game().is_none()
         {
             self.screen = Screen::Library;
@@ -6771,5 +6868,138 @@ exit 0
         );
         std::env::set_var("PATH", old_path);
         std::env::remove_var("PLAY_KILLER_FLATPAK_DIRS");
+    }
+
+    #[test]
+    fn saves_menu_backup_restore_and_found() {
+        use crate::gamecfg::PageRow;
+        let mut app = test_app("saves");
+        let _env = env_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let base = app.paths.data.join("savetest");
+        let slot = base.join("slots");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("slot1.sav"), "level 3").unwrap();
+        app.library.games.push(Game {
+            id: "sv".into(),
+            name: "Save Test".into(),
+            runner_kind: RunnerKind::Native,
+            exe: "/bin/true".into(),
+            saves: vec![library::SaveLoc {
+                path: slot.clone(),
+                label: "slots".into(),
+                how: library::SaveHow::Added,
+            }],
+            ..Default::default()
+        });
+        app.library.games.push(Game {
+            id: "other".into(),
+            name: "Another".into(),
+            runner_kind: RunnerKind::Native,
+            exe: "/bin/true".into(),
+            ..Default::default()
+        });
+        let wait = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while app.save_job.is_some() && Instant::now() < deadline {
+                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                    app.on_event(ev);
+                }
+            }
+            assert!(app.save_job.is_none());
+        };
+        let select = |app: &mut App, row: PageRow| {
+            app.page_sel = app.page_rows().iter().position(|r| *r == row).unwrap();
+            app.dispatch(Action::Select);
+        };
+
+        // The Saves screen lists games with saves first and opens a game's page.
+        app.activate(Hit::TopSaves, false);
+        assert_eq!(app.screen, Screen::Saves);
+        let rows = app.page_rows();
+        let games: Vec<&PageRow> = rows
+            .iter()
+            .filter(|r| matches!(r, PageRow::SaveGame(_)))
+            .collect();
+        assert_eq!(games[0], &PageRow::SaveGame("sv".into()));
+        select(&mut app, PageRow::SaveGame("sv".into()));
+        assert_eq!(
+            (app.screen, app.detail_id.as_str()),
+            (Screen::GameSaves, "sv")
+        );
+        assert!(app.page_rows().contains(&PageRow::SaveLoc(0)));
+
+        // Back up, change the save, restore: the old save is back and the newer one kept.
+        select(&mut app, PageRow::BackupNow);
+        wait(&mut app);
+        assert_eq!(app.save_info["sv"].backups.len(), 1);
+        fs::write(slot.join("slot1.sav"), "level 9").unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        select(&mut app, PageRow::Backup(0));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::Confirm {
+                kind: ConfirmKind::RestoreSave { .. },
+                ..
+            })
+        ));
+        app.dispatch(Action::Select);
+        wait(&mut app);
+        assert_eq!(
+            fs::read_to_string(slot.join("slot1.sav")).unwrap(),
+            "level 3"
+        );
+        let b = &app.save_info["sv"].backups;
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].kind, "before-restore");
+
+        // Deleting a backup asks first.
+        app.page_sel = app
+            .page_rows()
+            .iter()
+            .position(|r| *r == PageRow::Backup(1))
+            .unwrap();
+        app.dispatch(Action::Delete);
+        app.dispatch(Action::Select);
+        assert_eq!(app.save_info["sv"].backups.len(), 1);
+
+        // After a session, found folders are added and the saves are backed up.
+        let found = base.join("Saved Games/Studio/Game");
+        fs::create_dir_all(&found).unwrap();
+        fs::write(found.join("profile.dat"), "x").unwrap();
+        app.on_event(AppEvent::SavesFound {
+            game_id: "sv".into(),
+            dirs: vec![found.clone(), slot.join("sub")],
+        });
+        let g = app.library.get("sv").unwrap();
+        assert_eq!(g.saves.len(), 2);
+        assert_eq!(g.saves[1].how, library::SaveHow::Found);
+        std::thread::sleep(Duration::from_millis(1100));
+        app.running.insert("sv".into(), Instant::now());
+        app.on_event(AppEvent::GameExited {
+            id: "sv".into(),
+            secs: 60,
+            code: Some(0),
+        });
+        wait(&mut app);
+        let b = &app.save_info["sv"].backups;
+        assert_eq!((b.len(), b[0].kind.as_str()), (2, "auto"));
+
+        // Removing a location only stops backing it up; Back returns to the Saves screen.
+        app.page_sel = app
+            .page_rows()
+            .iter()
+            .position(|r| *r == PageRow::SaveLoc(1))
+            .unwrap();
+        app.dispatch(Action::Delete);
+        assert_eq!(app.library.get("sv").unwrap().saves.len(), 1);
+        assert!(found.join("profile.dat").exists());
+        app.go_back();
+        assert_eq!(app.screen, Screen::Saves);
+        assert_eq!(
+            app.page_rows()[app.page_sel],
+            PageRow::SaveGame("sv".into())
+        );
     }
 }

@@ -51,7 +51,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Proton => draw_proton(f, app, body),
         Screen::Covers => draw_covers(f, app, body),
         Screen::Controls => draw_controls(f, app, body),
-        Screen::GameOpts | Screen::Mods => draw_game_page(f, app, body),
+        Screen::GameOpts | Screen::Mods | Screen::Saves | Screen::GameSaves => {
+            draw_game_page(f, app, body)
+        }
     }
     draw_footer(f, app, footer);
 
@@ -288,6 +290,7 @@ fn top_label(app: &App, h: Hit) -> String {
         }
         Hit::TopAdd => " + Add Game ".into(),
         Hit::TopProton => " ↓ Proton ".into(),
+        Hit::TopSaves => " ▣ Saves ".into(),
         Hit::TopOptions => " ⚙ Options ".into(),
         _ => String::new(),
     }
@@ -387,6 +390,13 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
         ),
         Screen::Mods => (
             "Mods".into(),
+            app.detail_game()
+                .map(|g| g.name.clone())
+                .unwrap_or_default(),
+        ),
+        Screen::Saves => ("Saves".into(), "every game's saves and backups".into()),
+        Screen::GameSaves => (
+            "Saves".into(),
             app.detail_game()
                 .map(|g| g.name.clone())
                 .unwrap_or_default(),
@@ -689,10 +699,31 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("←→", "Adjust setting"),
             ("Esc", "Back"),
         ],
+        (None, Screen::Saves) if ten => vec![("(A)", "Select"), ("◀▶", "Change"), ("(B)", "Back")],
+        (None, Screen::Saves) => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Select"),
+            ("←→", "Change"),
+            ("Esc", "Back"),
+        ],
+        (None, Screen::GameSaves) if ten => vec![
+            ("(A)", "Select"),
+            ("(X)", "Restore/Delete"),
+            ("(LB)/(RB)", "Options/Mods/Saves"),
+            ("(B)", "Back"),
+        ],
+        (None, Screen::GameSaves) => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Select"),
+            ("E", "More"),
+            ("Del/X", "Remove/Delete"),
+            ("[ ]", "Options/Mods/Saves"),
+            ("Esc", "Back"),
+        ],
         (None, Screen::GameOpts | Screen::Mods) if ten => vec![
             ("(A)", "Select"),
             ("(X)", "Edit/Remove"),
-            ("(LB)/(RB)", "Options/Mods"),
+            ("(LB)/(RB)", "Options/Mods/Saves"),
             ("(B)", "Back"),
         ],
         (None, Screen::GameOpts | Screen::Mods) => vec![
@@ -701,7 +732,7 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("E", "Edit/Remove"),
             ("Del/X", "Remove"),
             ("←→", "DLL mode"),
-            ("[ ]", "Options/Mods"),
+            ("[ ]", "Options/Mods/Saves"),
             ("Esc", "Back"),
         ],
         (None, Screen::Covers) => vec![
@@ -724,6 +755,7 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
         (None, Screen::Controls) => "controls",
         (None, Screen::GameOpts) => "options",
         (None, Screen::Mods) => "mods",
+        (None, Screen::Saves | Screen::GameSaves) => "saves",
     };
     let mut spans = vec![Span::styled(
         format!("[{}] ", place),
@@ -1472,6 +1504,10 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
                 )
             }
             Hit::Mods => ("✚  Mods", Style::new().bg(t.bg).fg(t.fg).add_modifier(BOLD)),
+            Hit::Saves => (
+                "▣  Saves",
+                Style::new().bg(t.bg).fg(t.fg).add_modifier(BOLD),
+            ),
             Hit::Uninstall => (
                 "✖  Uninstall",
                 Style::new().bg(t.bg).fg(t.danger).add_modifier(BOLD),
@@ -1498,8 +1534,12 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
 // ------------------------------------------------------------------ proton options / mods
 
 fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
-    let Some(g) = app.detail_game().cloned() else {
-        return;
+    let all_saves = app.screen == Screen::Saves;
+    let game_saves = app.screen == Screen::GameSaves;
+    let g = match app.detail_game().cloned() {
+        Some(g) if !all_saves => g,
+        _ if all_saves => library::Game::default(),
+        _ => return,
     };
     let t = app.theme;
     let ten = app.tenfoot();
@@ -1508,6 +1548,8 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
     let rect = Rect::new(body.x + (body.width - w) / 2, body.y, w, body.height);
     let title = if mods {
         " Mods ".to_string()
+    } else if all_saves || game_saves {
+        " Saves ".to_string()
     } else {
         format!(" {} options ", gamecfg::runner_word(g.runner_kind))
     };
@@ -1522,10 +1564,43 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
     let pw = (inner.width as usize).saturating_sub(14);
     let label = |s: &str| Span::styled(format!("{:<13}", s), Style::new().fg(t.dim));
     let mut head = vec![Line::from(Span::styled(
-        g.name.clone(),
+        if all_saves {
+            "All games".to_string()
+        } else {
+            g.name.clone()
+        },
         Style::new().fg(t.accent).add_modifier(BOLD),
     ))];
-    if mods {
+    if all_saves {
+        let with = app
+            .save_info
+            .values()
+            .filter(|i| !i.locs.is_empty())
+            .count();
+        let backups: usize = app.save_info.values().map(|i| i.backups.len()).sum();
+        head.push(Line::from(Span::styled(
+            format!(
+                "{} game{} with saves · {} backup{}",
+                with,
+                if with == 1 { "" } else { "s" },
+                backups,
+                if backups == 1 { "" } else { "s" }
+            ),
+            Style::new().fg(t.dim),
+        )));
+    } else if game_saves {
+        let dir = app.game_backups_dir(&g.id).unwrap_or_default();
+        head.push(Line::from(vec![
+            label("Backups in"),
+            Span::raw(truncate_left(&dir.display().to_string(), pw)),
+        ]));
+        {
+            head.push(Line::from(vec![
+                label("Saves"),
+                Span::raw(crate::savescfg::summary(app.save_info.get(&g.id), true)),
+            ]));
+        }
+    } else if mods {
         head.push(Line::from(vec![
             label("Game folder"),
             Span::raw(truncate_left(
@@ -1547,7 +1622,13 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
             ]));
         }
     }
-    if let Some((_, l)) = app.mod_job.as_ref().filter(|(id, _)| *id == g.id) {
+    if let Some(l) = app.save_job.as_ref().filter(|_| all_saves || game_saves) {
+        head.push(Line::from(Span::styled(
+            format!("● working: {}…", l),
+            Style::new().fg(t.ok),
+        )));
+    } else if all_saves {
+    } else if let Some((_, l)) = app.mod_job.as_ref().filter(|(id, _)| *id == g.id) {
         head.push(Line::from(Span::styled(
             format!("● working: {}…", l),
             Style::new().fg(t.ok),
@@ -1744,6 +1825,112 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
                 Span::styled("+ Install mod from a folder…", add),
                 Span::styled("  an unpacked mod (use this for .rar files)", dim),
             ],
+            PageRow::SaveLoc(i) => match app.save_info.get(&g.id).and_then(|s| s.locs.get(*i)) {
+                Some((l, st)) => {
+                    let how = match l.how {
+                        library::SaveHow::Preset => "emulator",
+                        library::SaveHow::Found => "found",
+                        library::SaveHow::Added => "added",
+                    };
+                    let info = if st.files == 0 {
+                        "  empty".to_string()
+                    } else {
+                        format!(
+                            "  {} file{} · {}{}",
+                            st.files,
+                            if st.files == 1 { "" } else { "s" },
+                            crate::downloads::human_size(st.bytes),
+                            st.newest
+                                .map(|n| format!(" · {}", library::format_local(n)))
+                                .unwrap_or_default()
+                        )
+                    };
+                    let used = l.label.chars().count() + info.chars().count() + how.len() + 8;
+                    vec![
+                        Span::styled(l.label.clone(), Style::new().fg(t.white)),
+                        Span::styled(info, dim),
+                        Span::styled(format!("  [{}]  ", how), Style::new().fg(t.accent)),
+                        Span::styled(
+                            truncate_left(
+                                &l.path.display().to_string(),
+                                (r.width as usize).saturating_sub(used),
+                            ),
+                            dim,
+                        ),
+                    ]
+                }
+                None => vec![],
+            },
+            PageRow::AddSaveLoc => vec![
+                Span::styled("+ Add save folder…", add),
+                Span::styled("  a folder the game or emulator keeps saves in", dim),
+            ],
+            PageRow::BackupNow => vec![
+                Span::raw("Back up now"),
+                Span::styled("  copy every save location into a new backup", dim),
+            ],
+            PageRow::AutoBackup => {
+                let on = !g.no_auto_backup;
+                vec![
+                    Span::styled(
+                        if on { "[x] " } else { "[ ] " },
+                        Style::new().fg(if on { t.accent } else { t.dim }),
+                    ),
+                    Span::raw("Back up after playing"),
+                    Span::styled(
+                        format!("  keeps the newest {}", app.settings.saves_keep),
+                        dim,
+                    ),
+                ]
+            }
+            PageRow::Backup(i) => match app.save_info.get(&g.id).and_then(|s| s.backups.get(*i)) {
+                Some(b) => vec![
+                    Span::styled("↺ ", Style::new().fg(t.accent)),
+                    Span::styled(library::format_local(b.time), Style::new().fg(t.white)),
+                    Span::styled(
+                        format!(
+                            "  {} · {}",
+                            b.kind_label(),
+                            crate::downloads::human_size(b.bytes)
+                        ),
+                        dim,
+                    ),
+                ],
+                None => vec![],
+            },
+            PageRow::OpenBackups => vec![
+                Span::raw("Open backups folder"),
+                Span::styled("  the .zip backups in your file manager", dim),
+            ],
+            PageRow::SavesDir => vec![
+                Span::styled(format!("{:<16}", "Backups folder"), dim),
+                Span::raw(truncate_left(
+                    &app.saves_base().display().to_string(),
+                    (r.width as usize).saturating_sub(22),
+                )),
+            ],
+            PageRow::SavesKeep => vec![
+                Span::styled(format!("{:<16}", "Keep"), dim),
+                Span::raw(format!("◀ {} ▶", app.settings.saves_keep)),
+                Span::styled(
+                    "  automatic backups per game (by-hand ones are never removed)",
+                    dim,
+                ),
+            ],
+            PageRow::BackupAll => vec![
+                Span::raw("Back up all games now"),
+                Span::styled("  every game that has save locations", dim),
+            ],
+            PageRow::SaveGame(id) => match app.library.get(id) {
+                Some(sg) => vec![
+                    Span::styled(
+                        format!("{:<28}", truncate(&sg.name, 27)),
+                        Style::new().fg(t.white),
+                    ),
+                    Span::styled(crate::savescfg::summary(app.save_info.get(id), false), dim),
+                ],
+                None => vec![],
+            },
             PageRow::Loader(name) => {
                 let on = g
                     .dll_override(name)
@@ -1788,7 +1975,11 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
         }
     }
 
-    let help = if mods {
+    let help = if all_saves {
+        "Pick a game to see its save locations and backups. Backups are .zip files; restoring one first backs up what's there now, so nothing is lost."
+    } else if game_saves {
+        "Wine/Proton games' save folders are found after you play; emulators' are known. Enter on a backup restores it (E or Del to delete). Removing a location only stops backing it up."
+    } else if mods {
         "Installed mods: Enter switches one on/off, E moves, renames or removes it; later mods win when files clash. Mods that replace a Windows DLL (dinput8, winhttp, version, dxgi…) only run when ticked under Mod loaders. Launch options become extra Play buttons."
     } else {
         "These apply to every launch of this game, its launch options and the programs run in its prefix. The game's log lists them."
@@ -3837,6 +4028,16 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                         gamecfg::PageRow::Launch(i) => g
                             .and_then(|g| g.launch_options.get(*i))
                             .map(|o| format!("the launch option \"{}\"", o.name)),
+                        gamecfg::PageRow::SaveLoc(i) => app
+                            .save_info
+                            .get(&app.detail_id)
+                            .and_then(|s| s.locs.get(*i))
+                            .map(|(l, _)| format!("the save location {}", l.path.display())),
+                        gamecfg::PageRow::Backup(i) => app
+                            .save_info
+                            .get(&app.detail_id)
+                            .and_then(|s| s.backups.get(*i))
+                            .map(|b| format!("the backup from {} ({})", library::format_local(b.time), b.kind_label())),
                         gamecfg::PageRow::Mod(i) => app
                             .page_mods
                             .mods
@@ -3857,6 +4058,18 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                         a.arch().long_label(),
                         crate::runners::Arch::host().long_label()
                     ),
+                ),
+                ConfirmKind::RestoreSave { game_id, when, .. } => (
+                    " Restore saves ".to_string(),
+                    format!(
+                        "Put back {}'s saves from {}? The saves there now are backed up first, so you can undo this.",
+                        app.library.get(game_id).map(|g| g.name.clone()).unwrap_or_default(),
+                        when
+                    ),
+                ),
+                ConfirmKind::DeleteBackup { when, .. } => (
+                    " Delete backup ".to_string(),
+                    format!("Delete the save backup from {}? This can't be undone.", when),
                 ),
                 ConfirmKind::RemoveMod { name, .. } => (
                     " Remove mod ".to_string(),
@@ -4419,6 +4632,12 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 PickTarget::Game(gamecfg::GamePick::ModRoot(_)) => {
                     "Choose where mods go (press . to use the current folder)"
                 }
+                PickTarget::Game(gamecfg::GamePick::SaveLoc(_)) => {
+                    "Choose the save folder (press . to use the current folder)"
+                }
+                PickTarget::Game(gamecfg::GamePick::SavesDir) => {
+                    "Choose where backups go (press . to use the current folder)"
+                }
             };
             let block = panel(&t, format!(" {} ", what)).style(Style::new().bg(t.surface).fg(t.fg));
             let inner = block.inner(rect).inner(Margin {
@@ -4762,6 +4981,86 @@ pub(crate) mod tests {
         });
         shot(&mut app, "app-pick", 150, 40);
         app.modal = None;
+        // Saves: a Proton game with a found folder, an emulator with its memory cards
+        {
+            use crate::library::{SaveHow, SaveLoc};
+            let base = app.paths.data.join("demo-saves");
+            let mk = |rel: &str, files: &[(&str, usize)]| {
+                let d = base.join(rel);
+                std::fs::create_dir_all(&d).unwrap();
+                for (n, size) in files {
+                    let mut x: u32 = 0x9e37_79b9 ^ *size as u32;
+                    let bytes: Vec<u8> = (0..*size)
+                        .map(|_| {
+                            x ^= x << 13;
+                            x ^= x >> 17;
+                            x ^= x << 5;
+                            x as u8
+                        })
+                        .collect();
+                    std::fs::write(d.join(n), bytes).unwrap();
+                }
+                d
+            };
+            let ember = mk(
+                "pfx/drive_c/users/steamuser/Saved Games/Ember Tactics",
+                &[
+                    ("campaign1.sav", 412_000),
+                    ("campaign2.sav", 388_000),
+                    ("settings.ini", 900),
+                ],
+            );
+            let cards = mk(
+                "duckstation/memcards",
+                &[
+                    ("shared_card_1.mcd", 131_072),
+                    ("shared_card_2.mcd", 131_072),
+                ],
+            );
+            let states = mk("duckstation/savestates", &[("SLUS-00594_1.sav", 2_400_000)]);
+            let cinder = mk(
+                "pfx2/drive_c/users/steamuser/AppData/Roaming/CinderKeep",
+                &[("profile.dat", 52_000)],
+            );
+            let loc = |p: &std::path::Path, label: &str, how| SaveLoc {
+                path: p.to_path_buf(),
+                label: label.into(),
+                how,
+            };
+            app.library.games[4].saves = vec![loc(&ember, "Ember Tactics", SaveHow::Found)];
+            app.library.games[2].saves = vec![loc(&cinder, "CinderKeep", SaveHow::Found)];
+            app.library.games[6].saves = vec![
+                loc(&cards, "DuckStation Memory cards", SaveHow::Preset),
+                loc(&states, "DuckStation Save states", SaveHow::Preset),
+            ];
+            app.library.games[6].no_auto_backup = false;
+            // Backups made over the past week (renamed to earlier times).
+            let aged = |g: &crate::library::Game, kind: &str, days_ago: u64| {
+                let dir = crate::saves::backups_dir(&app.saves_base(), g);
+                let b = crate::saves::backup(g, &dir, kind).unwrap();
+                let t = b.time - days_ago * 86_400 - 3_700 * days_ago;
+                std::fs::rename(&b.path, dir.join(format!("{}-{}.zip", t, kind))).unwrap();
+            };
+            aged(&app.library.games[4], "manual", 6);
+            aged(&app.library.games[4], "auto", 2);
+            aged(&app.library.games[4], "auto", 0);
+            aged(&app.library.games[6], "auto", 1);
+            app.screen = Screen::Library;
+            app.open_saves();
+            app.dispatch(Action::Down);
+            app.dispatch(Action::Down);
+            shot(&mut app, "saves", 150, 40);
+            app.detail_id = app.library.games[4].id.clone();
+            app.saves_return = Screen::Saves;
+            app.open_page(Screen::GameSaves);
+            let rows = app.page_rows();
+            app.page_sel = rows
+                .iter()
+                .position(|r| *r == crate::gamecfg::PageRow::Backup(0))
+                .unwrap();
+            shot(&mut app, "game-saves", 150, 40);
+            app.screen = Screen::Library;
+        }
         app.open_categories(Some(vec!["RPG".into(), "Favorites".into()]));
         shot(&mut app, "categories", 150, 40);
         app.modal = None;

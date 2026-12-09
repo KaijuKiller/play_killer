@@ -83,11 +83,42 @@ pub enum PageRow {
     Mod(usize),
     AddModArchive,
     AddModFolder,
+    /// A save location of the game (index into `saves::locations`).
+    SaveLoc(usize),
+    AddSaveLoc,
+    BackupNow,
+    AutoBackup,
+    /// A backup of the game (index into its backups, newest first).
+    Backup(usize),
+    OpenBackups,
+    /// Saves screen: the backups folder, how many automatic backups to keep, back up all.
+    SavesDir,
+    SavesKeep,
+    BackupAll,
+    /// Saves screen: a game (its id).
+    SaveGame(String),
 }
 
 impl PageRow {
     pub fn selectable(&self) -> bool {
         !matches!(self, PageRow::Section(_) | PageRow::Info(_))
+    }
+
+    /// A row of the Saves screens (handled in `savescfg`).
+    pub fn is_saves(&self) -> bool {
+        matches!(
+            self,
+            PageRow::SaveLoc(_)
+                | PageRow::AddSaveLoc
+                | PageRow::BackupNow
+                | PageRow::AutoBackup
+                | PageRow::Backup(_)
+                | PageRow::OpenBackups
+                | PageRow::SavesDir
+                | PageRow::SavesKeep
+                | PageRow::BackupAll
+                | PageRow::SaveGame(_)
+        )
     }
 }
 
@@ -133,6 +164,10 @@ pub enum GamePick {
     ModFolder(String),
     /// The folder mods are installed into.
     ModRoot(String),
+    /// A save folder to add to a game.
+    SaveLoc(String),
+    /// The folder save backups go to.
+    SavesDir,
 }
 
 /// Mod-loader DLLs in `dir` (names without `.dll`, lower case, sorted).
@@ -170,6 +205,9 @@ pub fn runner_word(kind: RunnerKind) -> &'static str {
 impl App {
     /// The rows of the open game page.
     pub fn page_rows(&self) -> Vec<PageRow> {
+        if matches!(self.screen, Screen::Saves | Screen::GameSaves) {
+            return self.saves_rows();
+        }
         let Some(g) = self.detail_game() else {
             return vec![];
         };
@@ -229,6 +267,10 @@ impl App {
             .map(|d| detect_loaders(&d))
             .unwrap_or_default();
         self.page_mods = crate::mods::Store::open(self.paths.mods().join(&self.detail_id)).list;
+        if screen == Screen::GameSaves {
+            let id = self.detail_id.clone();
+            self.refresh_saves(&id);
+        }
         self.screen = screen;
         self.page_sel = self
             .page_rows()
@@ -271,17 +313,30 @@ impl App {
             Action::PageUp => (0..8).for_each(|_| self.page_step(false)),
             Action::PageDown => (0..8).for_each(|_| self.page_step(true)),
             Action::PrevTab | Action::NextTab | Action::Left | Action::Right => {
-                let other = if self.screen == Screen::Mods {
-                    Screen::GameOpts
-                } else {
-                    Screen::Mods
-                };
-                // ←→ change a DLL override's mode; elsewhere they switch pages like [ ].
+                // The game's three pages, in the order of their buttons.
+                const PAGES: [Screen; 3] = [Screen::GameOpts, Screen::Mods, Screen::GameSaves];
+                let fwd = matches!(a, Action::NextTab | Action::Right);
+                let other = PAGES
+                    .iter()
+                    .position(|s| *s == self.screen)
+                    .map(|i| PAGES[(i + if fwd { 1 } else { 2 }) % 3]);
+                // ←→ change a DLL override's mode or the number of backups kept; elsewhere
+                // they switch pages like [ ].
                 match (&row, a) {
                     (Some(PageRow::Dll(i)), Action::Left | Action::Right) => {
                         self.cycle_dll(*i, a == Action::Right)
                     }
-                    _ => self.open_page(other),
+                    (Some(PageRow::SavesKeep), Action::Left | Action::Right) => {
+                        self.saves_keep_step(fwd)
+                    }
+                    _ => {
+                        if let Some(o) = other {
+                            if self.screen == Screen::GameSaves {
+                                self.saves_return = Screen::Details;
+                            }
+                            self.open_page(o)
+                        }
+                    }
                 }
             }
             Action::Select => {
@@ -303,17 +358,21 @@ impl App {
                 let id = self.detail_id.clone();
                 self.launch(&id);
             }
-            Action::Back | Action::Quit => self.back_to_details(),
+            Action::Back | Action::Quit => match self.screen {
+                Screen::Saves => self.screen = Screen::Library,
+                Screen::GameSaves if self.saves_return == Screen::Saves => self.open_saves(),
+                _ => self.back_to_details(),
+            },
             Action::Options => self.modal = Some(Modal::Options),
             _ => {}
         }
     }
 
     fn back_to_details(&mut self) {
-        let from = if self.screen == Screen::Mods {
-            crate::app::Hit::Mods
-        } else {
-            crate::app::Hit::GameOpts
+        let from = match self.screen {
+            Screen::Mods => crate::app::Hit::Mods,
+            Screen::GameSaves => crate::app::Hit::Saves,
+            _ => crate::app::Hit::GameOpts,
         };
         self.screen = Screen::Details;
         self.detail_sel = self
@@ -337,6 +396,9 @@ impl App {
     }
 
     fn page_activate(&mut self, row: PageRow) {
+        if row.is_saves() {
+            return self.saves_activate(row);
+        }
         let id = self.detail_id.clone();
         let Some(g) = self.library.get(&id).cloned() else {
             return;
@@ -475,13 +537,19 @@ impl App {
                 )));
             }
             PageRow::Section(_) | PageRow::Info(_) => {}
+            _ => {}
         }
     }
 
     /// E / the controller's X: what to do with an entry, or the row's normal action.
     fn page_edit(&mut self, row: PageRow) {
         match row {
-            PageRow::Env(_) | PageRow::Dll(_) | PageRow::Launch(_) | PageRow::Mod(_) => {
+            PageRow::Env(_)
+            | PageRow::Dll(_)
+            | PageRow::Launch(_)
+            | PageRow::Mod(_)
+            | PageRow::SaveLoc(_)
+            | PageRow::Backup(_) => {
                 self.modal = Some(Modal::Confirm {
                     kind: crate::app::ConfirmKind::PageEntry(row),
                     sel: 0,
@@ -495,7 +563,8 @@ impl App {
     pub fn page_entry_choice(&mut self, row: PageRow, choice: &str) {
         let id = self.detail_id.clone();
         match (choice, &row) {
-            ("Remove", _) => self.page_delete(row),
+            ("Remove" | "Delete", _) => self.page_delete(row),
+            ("Open folder" | "Restore", _) => self.saves_activate(row),
             ("Rename", PageRow::Mod(i)) => {
                 if let Some(m) = self.page_mods.mods.get(*i) {
                     let name = m.name.clone();
@@ -578,6 +647,9 @@ impl App {
     }
 
     fn page_delete(&mut self, row: PageRow) {
+        if row.is_saves() {
+            return self.saves_delete(row);
+        }
         let id = self.detail_id.clone();
         if let PageRow::Mod(i) = row {
             if let Some(m) = self.page_mods.mods.get(i) {
@@ -844,6 +916,7 @@ impl App {
                 }
                 None
             }
+            t @ (GamePick::SaveLoc(_) | GamePick::SavesDir) => self.saves_pick_done(t, p),
             GamePick::ModRoot(id) => {
                 let mut store = crate::mods::Store::open(self.paths.mods().join(&id));
                 if !store.list.mods.is_empty() {

@@ -21,6 +21,8 @@ mod mapperd;
 mod mods;
 mod native;
 mod runners;
+mod saves;
+mod savescfg;
 mod sgdb;
 mod theme;
 mod ui;

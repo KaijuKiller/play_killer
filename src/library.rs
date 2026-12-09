@@ -40,6 +40,34 @@ pub struct Game {
     /// Other programs started with the game's runner and prefix, shown as extra Play buttons
     /// (a mod loader, a script extender, a mod manager…).
     pub launch_options: Vec<LaunchOption>,
+    /// Save folders (or files) added by hand or found after playing. Emulator presets aren't
+    /// stored; see `saves::locations`.
+    pub saves: Vec<SaveLoc>,
+    /// Emulator preset save locations the user removed.
+    pub saves_hidden: Vec<PathBuf>,
+    /// Don't back up the saves automatically after each session.
+    pub no_auto_backup: bool,
+}
+
+/// A folder or file holding a game's saves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SaveLoc {
+    pub path: PathBuf,
+    pub label: String,
+    pub how: SaveHow,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveHow {
+    /// Added by the user.
+    #[default]
+    Added,
+    /// Found by comparing the prefix before and after playing.
+    Found,
+    /// One of a known emulator's folders.
+    Preset,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +381,23 @@ pub fn format_duration(secs: u64) -> String {
 }
 
 /// Unix timestamp -> YYYY-MM-DD (UTC).
+/// Local date and time, "2026-12-09 14:03".
+pub fn format_local(ts: u64) -> String {
+    let t = ts as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return format_date(ts);
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min
+    )
+}
+
 pub fn format_date(ts: u64) -> String {
     let days = (ts / 86_400) as i64;
     // Howard Hinnant's civil_from_days
