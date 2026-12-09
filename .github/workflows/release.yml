@@ -18,6 +18,8 @@ env:
   SDL3_BUILD_DEPS: >-
     cmake libudev-dev libxtst-dev libdbus-1-dev libpipewire-0.3-dev libxss-dev libxkbcommon-dev
     libdrm-dev libgbm-dev libwayland-dev wayland-protocols libdecor-0-dev libusb-1.0-0-dev
+    libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libasound2-dev
+    libpulse-dev
 
 jobs:
   portable:
