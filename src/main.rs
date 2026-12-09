@@ -19,6 +19,7 @@ mod library;
 mod mapper;
 mod mapperd;
 mod mods;
+mod native;
 mod runners;
 mod sgdb;
 mod theme;

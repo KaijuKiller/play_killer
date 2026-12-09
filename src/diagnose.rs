@@ -24,14 +24,14 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn err(what: impl Into<String>, fix: impl Into<String>) -> Self {
+    pub(crate) fn err(what: impl Into<String>, fix: impl Into<String>) -> Self {
         Problem {
             severity: Severity::Error,
             what: what.into(),
             fix: fix.into(),
         }
     }
-    fn warn(what: impl Into<String>, fix: impl Into<String>) -> Self {
+    pub(crate) fn warn(what: impl Into<String>, fix: impl Into<String>) -> Self {
         Problem {
             severity: Severity::Warning,
             what: what.into(),
@@ -116,7 +116,7 @@ pub fn mount_for(mounts: &str, path: &Path) -> Option<Mount> {
         .max_by_key(|m| m.point.len())
 }
 
-fn system_mount_for(path: &Path) -> Option<Mount> {
+pub(crate) fn system_mount_for(path: &Path) -> Option<Mount> {
     let mounts = fs::read_to_string("/proc/self/mounts").ok()?;
     mount_for(&mounts, &existing_ancestor(path))
 }
@@ -134,7 +134,7 @@ pub fn existing_ancestor(path: &Path) -> PathBuf {
     }
 }
 
-fn access(path: &Path, mode: libc::c_int) -> bool {
+pub(crate) fn access(path: &Path, mode: libc::c_int) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
@@ -153,7 +153,7 @@ fn user_name() -> String {
         .unwrap_or_else(|| "$(id -un)".into())
 }
 
-fn q(p: &Path) -> String {
+pub(crate) fn q(p: &Path) -> String {
     format!("'{}'", p.display().to_string().replace('\'', r"'\''"))
 }
 
@@ -198,6 +198,7 @@ pub fn probe_32bit(scratch: &Path) -> Option<bool> {
 /// kernel that can run 32-bit programs. New-style WoW64 builds only have x86_64-unix.
 pub fn needs_32bit_host(kind: RunnerKind, runner: &Path) -> bool {
     let roots: Vec<PathBuf> = match kind {
+        RunnerKind::Native => return false,
         RunnerKind::Proton => vec![runner.join("files"), runner.join("dist")],
         RunnerKind::Wine => {
             let root = runner
@@ -329,7 +330,7 @@ pub fn arch_problem(kind: RunnerKind, arch: crate::runners::Arch) -> Problem {
     )
 }
 
-fn noexec_problem(m: &Mount, what: &str) -> Problem {
+pub(crate) fn noexec_problem(m: &Mount, what: &str) -> Problem {
     Problem::err(
         format!("{} is on {} ({}), which is mounted with 'noexec'", what, m.point, m.fstype),
         format!(
@@ -353,6 +354,9 @@ pub fn proton_wine(runner: &Path) -> Option<PathBuf> {
 
 /// Problems that would stop (or likely stop) the launch.
 pub fn preflight(c: &Check) -> Vec<Problem> {
+    if c.kind == RunnerKind::Native {
+        return crate::native::preflight(c.exe, "");
+    }
     let mut v = Vec::new();
     if let Some(a) = c.arch.filter(|a| !a.runs_here()) {
         // Nothing else matters if the runner can't execute on this CPU at all.
@@ -401,6 +405,7 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
 
     // --- the runner
     match c.kind {
+        RunnerKind::Native => {}
         RunnerKind::Wine => {
             if !c.runner.is_file() {
                 v.push(Problem::err(
@@ -658,6 +663,9 @@ pub fn explain(
     prefix: &Path,
     ia32: Option<bool>,
 ) -> Vec<Problem> {
+    if kind == RunnerKind::Native {
+        return crate::native::explain(code, log);
+    }
     let l = log.to_lowercase();
     let mut v = Vec::new();
     // "OSError: [Errno 8] Exec format error: '/path'" (Python) or "...: Exec format error" (shell)
@@ -868,6 +876,9 @@ pub fn explain(
 
 /// Explain an error from starting the runner process itself.
 pub fn explain_spawn(err: &std::io::Error, program: &Path, kind: RunnerKind) -> Problem {
+    if kind == RunnerKind::Native {
+        return crate::native::explain_spawn(err, program);
+    }
     match err.kind() {
         std::io::ErrorKind::PermissionDenied => Problem::err(
             format!("Permission denied when starting {}", program.display()),

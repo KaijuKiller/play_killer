@@ -163,6 +163,7 @@ pub fn runner_word(kind: RunnerKind) -> &'static str {
     match kind {
         RunnerKind::Proton => "Proton",
         RunnerKind::Wine => "Wine",
+        RunnerKind::Native => "Linux",
     }
 }
 
@@ -174,6 +175,11 @@ impl App {
         };
         let mut v = Vec::new();
         match self.screen {
+            Screen::GameOpts if g.runner_kind == RunnerKind::Native => {
+                v.push(PageRow::Section("Environment variables"));
+                v.extend((0..g.env.len()).map(PageRow::Env));
+                v.push(PageRow::AddEnv);
+            }
             Screen::GameOpts => {
                 v.push(PageRow::Section("Tools"));
                 v.extend([PageRow::Winecfg, PageRow::Runtimes, PageRow::OpenPrefix]);
@@ -185,8 +191,12 @@ impl App {
                 v.push(PageRow::AddDll);
             }
             Screen::Mods => {
+                let native = g.runner_kind == RunnerKind::Native;
                 v.push(PageRow::Section("Files"));
-                v.extend([PageRow::OpenGame, PageRow::RunExe]);
+                v.push(PageRow::OpenGame);
+                if !native {
+                    v.push(PageRow::RunExe);
+                }
                 v.push(PageRow::Section("Installed mods"));
                 v.push(PageRow::ModRoot);
                 v.extend((0..self.page_mods.mods.len()).map(PageRow::Mod));
@@ -194,6 +204,9 @@ impl App {
                 v.push(PageRow::Section("Launch options"));
                 v.extend((0..g.launch_options.len()).map(PageRow::Launch));
                 v.push(PageRow::AddLaunch);
+                if native {
+                    return v;
+                }
                 v.push(PageRow::Section("Mod loaders"));
                 if self.page_loaders.is_empty() {
                     v.push(PageRow::Info(
@@ -1122,6 +1135,7 @@ impl App {
             );
         };
         let (wine, prefix) = match g.runner_kind {
+            RunnerKind::Native => return,
             RunnerKind::Wine => (Some(g.runner.clone()), g.prefix.clone()),
             RunnerKind::Proton => {
                 if !runners::proton_prefix_ready(&g.prefix) {

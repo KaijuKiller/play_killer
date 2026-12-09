@@ -4,6 +4,11 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **Linux programs, AppImages and Flatpak apps** can be added and launched: choose *Linux* as
+  the runner. Enter on *Program* lists installed emulators (Dolphin, DuckStation, PPSSPP,
+  Flycast, PCSX2), other Flatpak apps and AppImages.
+- Linux entries get checks before launch (missing or non-executable program, Flatpak app not
+  installed, a Windows program, FUSE for AppImages) and explanations when they stop right away.
 - New icon: the controller inside a screen.
 
 ## [0.8.0]

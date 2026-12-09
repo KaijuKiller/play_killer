@@ -11,6 +11,8 @@ pub enum RunnerKind {
     #[default]
     Wine,
     Proton,
+    /// A Linux program: run directly (a binary, script or AppImage) or as a Flatpak app.
+    Native,
 }
 
 impl RunnerKind {
@@ -18,6 +20,7 @@ impl RunnerKind {
         match self {
             RunnerKind::Wine => "Wine",
             RunnerKind::Proton => "Proton",
+            RunnerKind::Native => "Linux",
         }
     }
 }
@@ -116,6 +119,7 @@ pub fn elf_arch(path: &Path) -> Option<Arch> {
 /// then the wine binaries, then the lib/wine/<arch>-unix folders, then the folder name.
 pub fn detect_arch(kind: RunnerKind, path: &Path, root: &Path) -> Option<Arch> {
     let bases: Vec<PathBuf> = match kind {
+        RunnerKind::Native => return None,
         RunnerKind::Proton => vec![root.join("files"), root.join("dist")],
         RunnerKind::Wine => vec![path
             .parent()
@@ -355,6 +359,7 @@ pub fn drive_c(kind: RunnerKind, prefix: &Path) -> PathBuf {
     match kind {
         RunnerKind::Wine => prefix.join("drive_c"),
         RunnerKind::Proton => prefix.join("pfx/drive_c"),
+        RunnerKind::Native => prefix.to_path_buf(),
     }
 }
 
@@ -399,7 +404,11 @@ pub fn build_command(
     target.push(exe.as_os_str().to_owned());
     target.extend(args.iter().map(|a| a.into()));
 
+    if kind == RunnerKind::Native {
+        return crate::native::command(exe, args);
+    }
     let mut cmd = match kind {
+        RunnerKind::Native => unreachable!(),
         RunnerKind::Wine => {
             let mut c = Command::new(runner);
             c.env("WINEPREFIX", prefix);

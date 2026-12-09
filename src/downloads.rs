@@ -261,7 +261,7 @@ fn run_job(asset: &Asset, kind: RunnerKind, paths: &Paths, job: &JobHandle) -> R
     }
     let dest = match kind {
         RunnerKind::Proton => paths.runners_proton(),
-        RunnerKind::Wine => paths.runners_wine(),
+        RunnerKind::Wine | RunnerKind::Native => paths.runners_wine(),
     };
     let j = job.clone();
     let top = extract_archive(&tmp, &asset.name, &dest, move |n| {

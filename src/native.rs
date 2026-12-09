@@ -1,0 +1,590 @@
+//! Linux programs in the library: binaries, scripts and AppImages started directly, and
+//! Flatpak apps started with `flatpak run <app id>`. Also finds the emulators and other apps
+//! installed on this computer, for adding them quickly.
+//!
+//! A Flatpak entry is stored as the program `flatpak` with the arguments `run <app id> …`, so
+//! it launches exactly like any other command and the arguments stay editable.
+
+use crate::diagnose::{self, Problem};
+use crate::library;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// An emulator play_killer knows: how to find it, and what it emulates.
+#[derive(Debug)]
+pub struct Emulator {
+    /// Short stable key (`dolphin`, `duckstation`…).
+    pub key: &'static str,
+    pub name: &'static str,
+    pub systems: &'static str,
+    pub flatpak: &'static str,
+    /// Program names it installs into PATH (distribution packages).
+    pub bins: &'static [&'static str],
+    /// Lower-case text an AppImage of it has in its file name.
+    pub appimage: &'static str,
+}
+
+pub const EMULATORS: &[Emulator] = &[
+    Emulator {
+        key: "dolphin",
+        name: "Dolphin",
+        systems: "GameCube, Wii",
+        flatpak: "org.DolphinEmu.dolphin-emu",
+        bins: &["dolphin-emu"],
+        appimage: "dolphin",
+    },
+    Emulator {
+        key: "duckstation",
+        name: "DuckStation",
+        systems: "PlayStation",
+        flatpak: "org.duckstation.DuckStation",
+        bins: &["duckstation-qt", "duckstation"],
+        appimage: "duckstation",
+    },
+    Emulator {
+        key: "ppsspp",
+        name: "PPSSPP",
+        systems: "PSP",
+        flatpak: "org.ppsspp.PPSSPP",
+        bins: &["PPSSPPSDL", "ppsspp", "PPSSPPQt"],
+        appimage: "ppsspp",
+    },
+    Emulator {
+        key: "flycast",
+        name: "Flycast",
+        systems: "Dreamcast, NAOMI, Atomiswave",
+        flatpak: "org.flycast.Flycast",
+        bins: &["flycast"],
+        appimage: "flycast",
+    },
+    Emulator {
+        key: "pcsx2",
+        name: "PCSX2",
+        systems: "PlayStation 2",
+        flatpak: "net.pcsx2.PCSX2",
+        bins: &["pcsx2-qt", "pcsx2"],
+        appimage: "pcsx2",
+    },
+];
+
+pub fn emulator(key: &str) -> Option<&'static Emulator> {
+    EMULATORS.iter().find(|e| e.key == key)
+}
+
+/// The Flatpak app id of a `flatpak run <id> …` command.
+pub fn flatpak_id(exe: &Path, args: &str) -> Option<String> {
+    if exe.file_name()? != "flatpak" {
+        return None;
+    }
+    let a = library::split_args(args);
+    let mut it = a.iter();
+    if it.next()? != "run" {
+        return None;
+    }
+    it.find(|s| !s.starts_with('-')).cloned()
+}
+
+/// The emulator a program is, if it's one play_killer knows.
+pub fn which_emulator(exe: &Path, args: &str) -> Option<&'static Emulator> {
+    if let Some(id) = flatpak_id(exe, args) {
+        return EMULATORS
+            .iter()
+            .find(|e| e.flatpak.eq_ignore_ascii_case(&id));
+    }
+    let file = exe.file_name()?.to_string_lossy().to_lowercase();
+    EMULATORS.iter().find(|e| {
+        e.bins.iter().any(|b| b.eq_ignore_ascii_case(&file))
+            || (file.ends_with(".appimage") && file.contains(e.appimage))
+    })
+}
+
+/// Folders holding installed Flatpak apps (user install first, then system).
+/// `PLAY_KILLER_FLATPAK_DIRS` (colon-separated) replaces them, for tests.
+pub fn flatpak_dirs() -> Vec<PathBuf> {
+    if let Some(v) = std::env::var_os("PLAY_KILLER_FLATPAK_DIRS") {
+        return std::env::split_paths(&v).collect();
+    }
+    let mut v = Vec::new();
+    if let Some(h) = dirs::home_dir() {
+        v.push(h.join(".local/share/flatpak"));
+    }
+    v.push(PathBuf::from("/var/lib/flatpak"));
+    v
+}
+
+pub fn flatpak_installed(id: &str) -> bool {
+    flatpak_dirs()
+        .iter()
+        .any(|d| d.join("app").join(id).join("current").exists())
+}
+
+/// The app's name from its exported .desktop file, if it has one.
+fn flatpak_name(base: &Path, id: &str) -> Option<String> {
+    let desktop = base
+        .join("exports/share/applications")
+        .join(format!("{}.desktop", id));
+    let text = fs::read_to_string(desktop).ok()?;
+    text.lines()
+        .skip_while(|l| l.trim() != "[Desktop Entry]")
+        .find_map(|l| l.strip_prefix("Name="))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+
+/// A program found on this computer that can be added to the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    pub exe: PathBuf,
+    pub args: String,
+    /// Where it came from: "Flatpak", "installed" or "AppImage".
+    pub how: &'static str,
+    /// Key of the emulator it is, if known.
+    pub emulator: Option<&'static str>,
+}
+
+/// Folders searched for AppImages.
+fn appimage_dirs() -> Vec<PathBuf> {
+    let Some(h) = dirs::home_dir() else {
+        return vec![];
+    };
+    [
+        "Applications",
+        "AppImages",
+        "Apps",
+        ".local/bin",
+        "bin",
+        "Downloads",
+    ]
+    .iter()
+    .map(|d| h.join(d))
+    .collect()
+}
+
+/// Installed Flatpak apps, known emulators in PATH, and AppImages in the usual folders.
+/// Emulators come first.
+pub fn find_installed() -> Vec<Found> {
+    find_in(&flatpak_dirs(), &appimage_dirs(), |b| {
+        crate::runners::which(b)
+    })
+}
+
+fn find_in(
+    flatpak: &[PathBuf],
+    appimage: &[PathBuf],
+    which: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for base in flatpak {
+        for e in fs::read_dir(base.join("app"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = e.file_name().to_string_lossy().into_owned();
+            if !e.path().join("current").exists() || out.iter().any(|f| f.args == run_args(&id)) {
+                continue;
+            }
+            let emu = EMULATORS
+                .iter()
+                .find(|x| x.flatpak.eq_ignore_ascii_case(&id));
+            out.push(Found {
+                name: emu
+                    .map(|x| x.name.to_string())
+                    .or_else(|| flatpak_name(base, &id))
+                    .unwrap_or_else(|| id.rsplit('.').next().unwrap_or(&id).to_string()),
+                exe: PathBuf::from("flatpak"),
+                args: run_args(&id),
+                how: "Flatpak",
+                emulator: emu.map(|x| x.key),
+            });
+        }
+    }
+    for emu in EMULATORS {
+        if let Some(p) = emu.bins.iter().find_map(|b| which(b)) {
+            out.push(Found {
+                name: emu.name.to_string(),
+                exe: p,
+                args: String::new(),
+                how: "installed",
+                emulator: Some(emu.key),
+            });
+        }
+    }
+    for dir in appimage {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            let file = e.file_name().to_string_lossy().into_owned();
+            if !p.is_file() || !file.to_lowercase().ends_with(".appimage") {
+                continue;
+            }
+            let emu = which_emulator(&p, "");
+            out.push(Found {
+                name: emu
+                    .map(|x| x.name.to_string())
+                    .unwrap_or_else(|| appimage_name(&file)),
+                exe: p,
+                args: String::new(),
+                how: "AppImage",
+                emulator: emu.map(|x| x.key),
+            });
+        }
+    }
+    // Emulators first, in the table's order; then the rest by name.
+    out.sort_by_key(|f| {
+        (
+            f.emulator
+                .and_then(|k| EMULATORS.iter().position(|e| e.key == k))
+                .unwrap_or(usize::MAX),
+            f.name.to_lowercase(),
+        )
+    });
+    out
+}
+
+fn run_args(id: &str) -> String {
+    format!("run {}", id)
+}
+
+/// "Some_App-1.2.3-x86_64.AppImage" → "Some App".
+pub fn appimage_name(file: &str) -> String {
+    let stem = &file[..file.len() - ".appimage".len()];
+    let mut words = Vec::new();
+    for w in stem.split(['-', '_', ' ', '.']) {
+        if w.is_empty() {
+            continue;
+        }
+        if w.chars().next().is_some_and(|c| c.is_ascii_digit())
+            || ["x86", "x86_64", "x64", "amd64", "aarch64", "arm64", "linux"]
+                .contains(&w.to_lowercase().as_str())
+        {
+            break;
+        }
+        words.push(w);
+    }
+    if words.is_empty() {
+        stem.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// How a Linux program is started, for display: "Flatpak (org.x.Y)", "AppImage", "Linux program".
+pub fn describe(exe: &Path, args: &str) -> String {
+    if let Some(id) = flatpak_id(exe, args) {
+        format!("Flatpak ({})", id)
+    } else if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("appimage"))
+    {
+        "AppImage".into()
+    } else {
+        "Linux program".into()
+    }
+}
+
+/// The command that runs a Linux program.
+pub fn command(exe: &Path, args: &[String]) -> Command {
+    let mut c = Command::new(exe);
+    c.args(args);
+    if let Some(dir) = exe.parent().filter(|d| d.is_dir()) {
+        c.current_dir(dir);
+    }
+    c
+}
+
+fn has_libfuse2() -> bool {
+    [
+        "/usr/lib/libfuse.so.2",
+        "/usr/lib64/libfuse.so.2",
+        "/usr/lib/x86_64-linux-gnu/libfuse.so.2",
+        "/usr/lib/aarch64-linux-gnu/libfuse.so.2",
+        "/lib/x86_64-linux-gnu/libfuse.so.2",
+    ]
+    .iter()
+    .any(|p| Path::new(p).exists())
+}
+
+/// What would stop a Linux program from starting.
+pub fn preflight(exe: &Path, args: &str) -> Vec<Problem> {
+    let mut v = Vec::new();
+    // A bare name is looked up in PATH, like a shell would.
+    if exe.parent() == Some(Path::new("")) {
+        let name = exe.to_string_lossy();
+        if crate::runners::which(&name).is_none() {
+            v.push(if name == "flatpak" {
+                Problem::err(
+                    "Flatpak isn't installed",
+                    "Install it: sudo pacman -S flatpak — then install the app from Flathub.",
+                )
+            } else {
+                Problem::err(
+                    format!("The program `{}` isn't installed (it isn't in PATH)", name),
+                    "Install it with your package manager, or press E and pick the program's file.",
+                )
+            });
+            return v;
+        }
+        if let Some(id) = flatpak_id(exe, args) {
+            if !flatpak_installed(&id) {
+                v.push(Problem::err(
+                    format!("The Flatpak app {} isn't installed", id),
+                    format!("Install it: flatpak install flathub {}", id),
+                ));
+            }
+        } else if name == "flatpak" {
+            v.push(Problem::err(
+                "No Flatpak app is set",
+                "Press E and set the arguments to: run <app id>, e.g. run org.DolphinEmu.dolphin-emu",
+            ));
+        }
+        return v;
+    }
+    if !exe.exists() {
+        v.push(Problem::err(
+            format!("The program file doesn't exist: {}", exe.display()),
+            "Was it moved, renamed or on a drive that isn't mounted? Press E on the game and pick the file again.",
+        ));
+        return v;
+    }
+    if exe.is_dir() {
+        v.push(Problem::err(
+            format!("{} is a folder, not a program", exe.display()),
+            "Press E on the game and pick the program inside it.",
+        ));
+        return v;
+    }
+    let mut head = [0u8; 4];
+    let read = fs::File::open(exe).and_then(|mut f| {
+        use std::io::Read;
+        f.read(&mut head)
+    });
+    if read.is_ok() && head.starts_with(b"MZ") {
+        v.push(Problem::err(
+            format!("{} is a Windows program", exe.display()),
+            "Press E on the game and choose a Wine or Proton build instead of Linux.",
+        ));
+        return v;
+    }
+    if !diagnose::access(exe, libc::X_OK) {
+        v.push(Problem::err(
+            format!("{} isn't marked as a program you can run", exe.display()),
+            format!(
+                "Make it executable: chmod +x {}  (AppImages usually need this once after downloading)",
+                diagnose::q(exe)
+            ),
+        ));
+    }
+    if let Some(m) = exe.parent().and_then(diagnose::system_mount_for) {
+        if m.noexec() {
+            v.push(diagnose::noexec_problem(&m, "The program's folder"));
+        }
+    }
+    let is_appimage = exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("appimage"));
+    if is_appimage && !has_libfuse2() {
+        v.push(Problem::warn(
+            "Most AppImages need FUSE 2 (libfuse.so.2), which doesn't seem to be installed",
+            "Install it: sudo pacman -S fuse2. If the app still won't start, run it once from a terminal with --appimage-extract-and-run.",
+        ));
+    }
+    v
+}
+
+/// Why a Linux program stopped right after starting, from its exit code and output.
+pub fn explain(code: Option<i32>, log: &str) -> Vec<Problem> {
+    let l = log.to_lowercase();
+    let mut v = Vec::new();
+    if let Some(line) = log
+        .lines()
+        .find(|x| x.contains("error while loading shared libraries"))
+    {
+        v.push(Problem::err(
+            format!("A library the program needs is missing: {}", line.trim()),
+            "Install the package that provides it (pacman -F <library name> finds it), or use the app's Flatpak or AppImage instead.",
+        ));
+    }
+    if l.contains("libfuse.so.2") || l.contains("fuse: device not found") {
+        v.push(Problem::err(
+            "The AppImage couldn't start because FUSE 2 is missing",
+            "Install it: sudo pacman -S fuse2",
+        ));
+    }
+    if l.contains("not installed") && l.contains("flatpak") || l.contains("error: app/") {
+        v.push(Problem::err(
+            "Flatpak couldn't find the app",
+            "Check the app id in the game's arguments (press E), or install it: flatpak install flathub <app id>",
+        ));
+    }
+    if l.contains("cannot open display") || l.contains("could not connect to display") {
+        v.push(Problem::err(
+            "The program couldn't open a window (no display)",
+            "Start play_killer from your desktop session (not over SSH or a plain TTY).",
+        ));
+    }
+    if v.is_empty() {
+        v.push(match code {
+            Some(126) => Problem::err(
+                "Exit code 126: the program was found but couldn't be executed",
+                "Missing execute permission or a 'noexec' mount: chmod +x the program, or move it to your home drive.",
+            ),
+            Some(127) => Problem::err(
+                "Exit code 127: a program it needs wasn't found",
+                "Reinstall the program, or check its arguments (press E).",
+            ),
+            Some(134) | Some(139) | None => Problem::err(
+                "The program crashed",
+                "Read the log lines below. Try its Flatpak or AppImage version, or update it.",
+            ),
+            Some(c) => Problem::err(
+                format!("The program exited with code {} without a recognisable error", c),
+                "Read the log lines below, and check the game's arguments (press E).",
+            ),
+        });
+    }
+    v
+}
+
+/// Explain an error from starting the program itself.
+pub fn explain_spawn(err: &std::io::Error, program: &Path) -> Problem {
+    if err.raw_os_error() == Some(libc::ENOEXEC) {
+        return Problem::err(
+            format!("{} isn't a Linux program this PC can run", program.display()),
+            "If it's a Windows program, press E and choose Wine or Proton. A script needs a #! line at the top.",
+        );
+    }
+    match err.kind() {
+        std::io::ErrorKind::PermissionDenied => Problem::err(
+            format!("Permission denied when starting {}", program.display()),
+            format!(
+                "Make it executable: chmod +x {}  — or move it off a 'noexec' drive.",
+                diagnose::q(program)
+            ),
+        ),
+        std::io::ErrorKind::NotFound => Problem::err(
+            format!("{} wasn't found", program.display()),
+            "Install it, or press E and pick the program again.",
+        ),
+        _ => Problem::err(
+            format!("Couldn't start {}: {}", program.display(), err),
+            "See the log.",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pk-native-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn flatpak_commands_and_emulators() {
+        let fp = Path::new("flatpak");
+        assert_eq!(
+            flatpak_id(
+                fp,
+                "run --branch=stable org.DolphinEmu.dolphin-emu -b -e '/x y.iso'"
+            ),
+            Some("org.DolphinEmu.dolphin-emu".into())
+        );
+        assert_eq!(flatpak_id(fp, "list"), None);
+        assert_eq!(flatpak_id(Path::new("/usr/bin/dolphin-emu"), "run x"), None);
+        assert_eq!(
+            which_emulator(fp, "run net.pcsx2.PCSX2").map(|e| e.key),
+            Some("pcsx2")
+        );
+        assert_eq!(
+            which_emulator(Path::new("/usr/bin/duckstation-qt"), "").map(|e| e.key),
+            Some("duckstation")
+        );
+        assert_eq!(
+            which_emulator(Path::new("/a/Flycast-x86_64.AppImage"), "").map(|e| e.key),
+            Some("flycast")
+        );
+        assert!(which_emulator(Path::new("/usr/bin/vim"), "").is_none());
+        assert_eq!(appimage_name("Some_App-1.2.3-x86_64.AppImage"), "Some App");
+        assert_eq!(appimage_name("tool.AppImage"), "tool");
+    }
+
+    #[test]
+    fn finds_flatpaks_bins_and_appimages() {
+        let d = tmp("find");
+        let fp = d.join("flatpak");
+        for id in [
+            "org.ppsspp.PPSSPP",
+            "org.example.Notes",
+            "org.half.Installed",
+        ] {
+            fs::create_dir_all(fp.join("app").join(id)).unwrap();
+        }
+        for id in ["org.ppsspp.PPSSPP", "org.example.Notes"] {
+            fs::create_dir_all(fp.join("app").join(id).join("current")).unwrap();
+        }
+        fs::create_dir_all(fp.join("exports/share/applications")).unwrap();
+        fs::write(
+            fp.join("exports/share/applications/org.example.Notes.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Notes\n",
+        )
+        .unwrap();
+        let apps = d.join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("DuckStation-x64.AppImage"), "").unwrap();
+        fs::write(apps.join("Other_Tool-2.0-x86_64.AppImage"), "").unwrap();
+        fs::write(apps.join("readme.txt"), "").unwrap();
+        let found = find_in(&[fp], std::slice::from_ref(&apps), |b| {
+            (b == "dolphin-emu").then(|| PathBuf::from("/usr/bin/dolphin-emu"))
+        });
+        let names: Vec<(&str, &str)> = found.iter().map(|f| (f.name.as_str(), f.how)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Dolphin", "installed"),
+                ("DuckStation", "AppImage"),
+                ("PPSSPP", "Flatpak"),
+                ("Notes", "Flatpak"),
+                ("Other Tool", "AppImage"),
+            ]
+        );
+        assert_eq!(found[2].args, "run org.ppsspp.PPSSPP");
+        assert_eq!(found[2].exe, PathBuf::from("flatpak"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn preflight_checks_linux_programs() {
+        let d = tmp("pre");
+        let prog = d.join("emu.AppImage");
+        fs::write(&prog, "#!/bin/sh\n").unwrap();
+        let p = preflight(&prog, "");
+        assert!(p.iter().any(|x| x.what.contains("isn't marked")), "{p:?}");
+        fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(preflight(&prog, "")
+            .iter()
+            .all(|x| x.severity != diagnose::Severity::Error));
+        let win = d.join("game.exe");
+        fs::write(&win, "MZ....").unwrap();
+        assert!(preflight(&win, "")[0].what.contains("Windows program"));
+        assert!(preflight(&d.join("gone"), "")[0]
+            .what
+            .contains("doesn't exist"));
+        assert!(preflight(Path::new("surely-not-a-command-pk"), "")[0]
+            .what
+            .contains("isn't installed"));
+        let p = explain(
+            Some(127),
+            "./emu: error while loading shared libraries: libQt6Core.so.6: cannot open shared object file\n",
+        );
+        assert!(p[0].what.contains("libQt6Core"));
+        assert!(explain(Some(3), "")[0].what.contains("code 3"));
+        let _ = fs::remove_dir_all(d);
+    }
+}

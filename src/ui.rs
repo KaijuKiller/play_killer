@@ -575,6 +575,9 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("[ ]", "Move"),
             ("Esc", "Back"),
         ],
+        (Some(Modal::AppPick { .. }), _) => {
+            vec![("↑↓", "Move"), ("Enter", "Pick"), ("Esc", "Cancel")]
+        }
         (Some(Modal::Runtimes { .. }), _) => {
             vec![("↑↓", "Move"), ("Enter/Space", "Tick"), ("Esc", "Cancel")]
         }
@@ -1239,7 +1242,12 @@ fn draw_tile(f: &mut Frame, app: &mut App, rect: Rect, gi: usize, selected: bool
                 lines.push(Line::from(""));
             }
             lines.push(Line::from(Span::styled(
-                format!("{} · {}", g.runner_kind.label(), app.runner_name(&g.runner)),
+                match g.runner_kind {
+                    crate::runners::RunnerKind::Native => {
+                        format!("Linux · {}", crate::native::describe(&g.exe, &g.args))
+                    }
+                    k => format!("{} · {}", k.label(), app.runner_name(&g.runner)),
+                },
                 Style::new().fg(t.dim),
             )));
             lines.push(if running {
@@ -1342,14 +1350,7 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
             Style::new().fg(t.accent).add_modifier(BOLD),
         )),
         Line::from(""),
-        Line::from(vec![
-            label("Runner"),
-            value(format!(
-                "{} ({})",
-                app.runner_name(&g.runner),
-                g.runner_kind.label()
-            )),
-        ]),
+        Line::from(vec![label("Runner"), value(app.runner_text(&g))]),
         Line::from(vec![
             label("Playtime"),
             value(library::format_duration(g.playtime_secs)),
@@ -1373,14 +1374,22 @@ fn draw_details(f: &mut Frame, app: &mut App, body: Rect) {
     ];
     if !ten {
         let pw = (text_area.width as usize).saturating_sub(14);
+        let native = g.runner_kind == crate::runners::RunnerKind::Native;
+        let command = if native && !g.args.is_empty() {
+            format!("{} {}", g.exe.display(), g.args)
+        } else {
+            g.exe.display().to_string()
+        };
         lines.push(Line::from(vec![
-            label("Executable"),
-            value(truncate_left(&g.exe.display().to_string(), pw)),
+            label(if native { "Command" } else { "Executable" }),
+            value(truncate_left(&command, pw)),
         ]));
-        lines.push(Line::from(vec![
-            label("Prefix"),
-            value(truncate_left(&g.prefix.display().to_string(), pw)),
-        ]));
+        if !native {
+            lines.push(Line::from(vec![
+                label("Prefix"),
+                value(truncate_left(&g.prefix.display().to_string(), pw)),
+            ]));
+        }
     }
     lines.push(Line::from(""));
     if g.description.trim().is_empty() {
@@ -1529,16 +1538,14 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
     } else {
         head.push(Line::from(vec![
             label("Runner"),
-            Span::raw(format!(
-                "{} ({})",
-                app.runner_name(&g.runner),
-                g.runner_kind.label()
-            )),
+            Span::raw(app.runner_text(&g)),
         ]));
-        head.push(Line::from(vec![
-            label("Prefix"),
-            Span::raw(truncate_left(&g.prefix.display().to_string(), pw)),
-        ]));
+        if g.runner_kind != crate::runners::RunnerKind::Native {
+            head.push(Line::from(vec![
+                label("Prefix"),
+                Span::raw(truncate_left(&g.prefix.display().to_string(), pw)),
+            ]));
+        }
     }
     if let Some((_, l)) = app.mod_job.as_ref().filter(|(id, _)| *id == g.id) {
         head.push(Line::from(Span::styled(
@@ -1817,7 +1824,12 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
     let rh: u16 = if ten { 3 } else { 1 };
     let step: u16 = if ten { 3 } else { 2 };
     let label_w: u16 = if ten { 22 } else { 16 };
-    let rows: Vec<usize> = (0..F_SAVE).filter(|&i| !(editing && i == F_TYPE)).collect();
+    let native = app.form_native();
+    let rows: Vec<usize> = app
+        .form_rows()
+        .into_iter()
+        .filter(|&i| i < F_SAVE)
+        .collect();
     let avail = inner.height.saturating_sub(rh + 3);
     let fit = (avail / step).max(1) as usize;
     let focus_pos = rows
@@ -1844,7 +1856,7 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
                 )
             }
         })
-        .unwrap_or_else(|| "No runners found — install wine or download Proton".into());
+        .unwrap_or_else(|| "Linux (native) — programs, AppImages and Flatpak apps".into());
     let auto_prefix = format!(
         "(auto) {}",
         app.paths
@@ -1875,6 +1887,11 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
                 },
                 "",
             ),
+            F_PATH if native => (
+                "Program",
+                form.path.clone(),
+                "Enter: pick an installed emulator / Flatpak app, or browse",
+            ),
             F_PATH => (
                 if form.installer {
                     "Installer"
@@ -1884,7 +1901,7 @@ fn draw_form(f: &mut Frame, app: &mut App, body: Rect) {
                 form.path.clone(),
                 "press Enter to browse for an .exe / .msi",
             ),
-            F_RUNNER => ("Wine / Proton", format!("◀ {} ▶", runner_label), ""),
+            F_RUNNER => ("Runner", format!("◀ {} ▶", runner_label), ""),
             F_PREFIX => ("Prefix", form.prefix.clone(), auto_prefix.as_str()),
             F_ARGS => ("Arguments", form.args.clone(), "optional launch arguments"),
             F_DESC => (
@@ -2209,7 +2226,9 @@ fn draw_proton(f: &mut Frame, app: &mut App, body: Rect) {
     let src = &SOURCES[tab];
     let dest = match src.kind {
         crate::runners::RunnerKind::Proton => app.paths.runners_proton(),
-        crate::runners::RunnerKind::Wine => app.paths.runners_wine(),
+        crate::runners::RunnerKind::Wine | crate::runners::RunnerKind::Native => {
+            app.paths.runners_wine()
+        }
     };
     rw(
         f,
@@ -3506,7 +3525,7 @@ pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
                 h,
             )
         }
-        Modal::FilePicker(_) | Modal::ExePick { .. } => centered(
+        Modal::FilePicker(_) | Modal::ExePick { .. } | Modal::AppPick { .. } => centered(
             area,
             (area.width * 4 / 5).max(40),
             (area.height * 4 / 5).max(10),
@@ -4282,6 +4301,64 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 .collect();
             draw_list(f, app, inner, &items, sel, true);
         }
+        Modal::AppPick { found, sel } => {
+            let block = panel(&t, " Pick an installed emulator or app ".into())
+                .style(Style::new().bg(t.surface).fg(t.fg));
+            let inner = block.inner(rect).inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            });
+            rw(f, block, rect);
+            let [list, _, help] = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(2),
+            ])
+            .areas(inner);
+            let dim = Style::new().fg(t.dim);
+            let mut items: Vec<Line<'static>> = found
+                .iter()
+                .map(|fd| {
+                    let emu = fd.emulator.and_then(crate::native::emulator);
+                    let mut v = vec![
+                        Span::styled(
+                            if emu.is_some() { "◆ " } else { "  " },
+                            Style::new().fg(t.accent),
+                        ),
+                        Span::styled(fd.name.clone(), Style::new().fg(t.white)),
+                        Span::styled(format!("  {}", fd.how), Style::new().fg(t.accent)),
+                    ];
+                    if let Some(e) = emu {
+                        v.push(Span::styled(format!(" · {}", e.systems), dim));
+                    }
+                    let what = if fd.args.is_empty() {
+                        fd.exe.display().to_string()
+                    } else {
+                        fd.args.trim_start_matches("run ").to_string()
+                    };
+                    v.push(Span::styled(format!("  {}", what), dim));
+                    Line::from(v)
+                })
+                .collect();
+            items.push(Line::from(Span::styled(
+                "Browse for a program or AppImage…",
+                Style::new().fg(t.accent),
+            )));
+            draw_list(f, app, list, &items, sel, true);
+            rw(
+                f,
+                Paragraph::new(Span::styled(
+                    if found.is_empty() {
+                        "No Flatpak apps, AppImages or known emulators were found. Browse for the program instead."
+                    } else {
+                        "◆ known emulators. Flatpak apps, emulators in your PATH and AppImages in ~/Applications, ~/AppImages, ~/Apps, ~/bin, ~/.local/bin and ~/Downloads are listed."
+                    },
+                    dim,
+                ))
+                .wrap(Wrap { trim: true }),
+                help,
+            );
+        }
         Modal::ExePick {
             draft,
             candidates,
@@ -4618,6 +4695,73 @@ pub(crate) mod tests {
         app.modal = None;
         app.open_form(Some("g0"));
         shot(&mut app, "form", 150, 40);
+        // Adding an emulator: Linux runner and the list of installed apps.
+        app.open_form(None);
+        app.form.runner = app.runners.len();
+        app.form.name = "DuckStation".into();
+        app.form.path = "flatpak".into();
+        app.form.args = "run org.duckstation.DuckStation".into();
+        app.form.focus = crate::app::F_RUNNER;
+        shot(&mut app, "form-linux", 150, 40);
+        let found =
+            |name: &str, how: &'static str, exe: &str, args: &str, emu: Option<&'static str>| {
+                crate::native::Found {
+                    name: name.into(),
+                    exe: exe.into(),
+                    args: args.into(),
+                    how,
+                    emulator: emu,
+                }
+            };
+        app.modal = Some(Modal::AppPick {
+            found: vec![
+                found(
+                    "Dolphin",
+                    "Flatpak",
+                    "flatpak",
+                    "run org.DolphinEmu.dolphin-emu",
+                    Some("dolphin"),
+                ),
+                found(
+                    "DuckStation",
+                    "Flatpak",
+                    "flatpak",
+                    "run org.duckstation.DuckStation",
+                    Some("duckstation"),
+                ),
+                found(
+                    "PPSSPP",
+                    "installed",
+                    "/usr/bin/PPSSPPSDL",
+                    "",
+                    Some("ppsspp"),
+                ),
+                found(
+                    "Flycast",
+                    "AppImage",
+                    "/home/you/Applications/flycast-x86_64.AppImage",
+                    "",
+                    Some("flycast"),
+                ),
+                found(
+                    "PCSX2",
+                    "AppImage",
+                    "/home/you/Applications/pcsx2-v2.4-linux-x64-Qt.AppImage",
+                    "",
+                    Some("pcsx2"),
+                ),
+                found(
+                    "RetroDeck",
+                    "Flatpak",
+                    "flatpak",
+                    "run net.retrodeck.retrodeck",
+                    None,
+                ),
+            ],
+            sel: 1,
+        });
+        shot(&mut app, "app-pick", 150, 40);
+        app.modal = None;
         app.open_categories(Some(vec!["RPG".into(), "Favorites".into()]));
         shot(&mut app, "categories", 150, 40);
         app.modal = None;

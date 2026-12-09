@@ -430,6 +430,11 @@ pub enum Modal {
         candidates: Vec<PathBuf>,
         sel: usize,
     },
+    /// Linux programs found on this computer, for the add-game form (+ "Browse…" last).
+    AppPick {
+        found: Vec<crate::native::Found>,
+        sel: usize,
+    },
     Message {
         title: String,
         text: String,
@@ -788,6 +793,7 @@ fn run_prefix_init(
                 let ready = match kind {
                     RunnerKind::Proton => runners::proton_prefix_ready(prefix),
                     RunnerKind::Wine => prefix.join("system.reg").exists(),
+                    RunnerKind::Native => true,
                 };
                 if status.success() || ready {
                     return Ok(());
@@ -841,6 +847,7 @@ fn run_prefix_init(
 /// The wineserver binary and WINEPREFIX that control a game's Wine processes.
 pub fn wineserver_for(g: &Game) -> Option<WsKill> {
     match g.runner_kind {
+        RunnerKind::Native => None,
         RunnerKind::Wine => {
             let local = g
                 .runner
@@ -1321,6 +1328,14 @@ impl App {
             OptRow::Close,
         ]);
         v
+    }
+
+    /// "GE-Proton9-20 (Proton)", or for a Linux program how it starts ("Flatpak (…)").
+    pub fn runner_text(&self, g: &Game) -> String {
+        match g.runner_kind {
+            RunnerKind::Native => crate::native::describe(&g.exe, &g.args),
+            k => format!("{} ({})", self.runner_name(&g.runner), k.label()),
+        }
     }
 
     pub fn runner_name(&self, path: &Path) -> String {
@@ -2308,14 +2323,19 @@ impl App {
             .find(|r| r.path == g.runner)
             .and_then(|r| r.arch)
             .or_else(|| runners::detect_arch(g.runner_kind, &g.runner, &g.runner));
-        let problems = diagnose::preflight(&diagnose::Check {
-            kind: g.runner_kind,
-            runner: &g.runner,
-            exe,
-            prefix: &g.prefix,
-            ia32,
-            arch,
-        });
+        let native = g.runner_kind == RunnerKind::Native;
+        let problems = if native {
+            crate::native::preflight(exe, args)
+        } else {
+            diagnose::preflight(&diagnose::Check {
+                kind: g.runner_kind,
+                runner: &g.runner,
+                exe,
+                prefix: &g.prefix,
+                ia32,
+                arch,
+            })
+        };
         if problems
             .iter()
             .any(|p| p.severity == diagnose::Severity::Error)
@@ -2329,12 +2349,14 @@ impl App {
                 fix: "Check the permissions of play_killer's data folder (and that the disk isn't full or read-only).".into(),
             }]
         };
-        fs::create_dir_all(&g.prefix).map_err(|e| {
-            io_problem(
-                format!("Couldn't create the prefix {}", g.prefix.display()),
-                e,
-            )
-        })?;
+        if !native {
+            fs::create_dir_all(&g.prefix).map_err(|e| {
+                io_problem(
+                    format!("Couldn't create the prefix {}", g.prefix.display()),
+                    e,
+                )
+            })?;
+        }
         let log_path = self.paths.logs().join(match log_tag {
             Some(t) => format!("{}-{}.log", library::slug(&g.name), t),
             None => format!("{}.log", library::slug(&g.name)),
@@ -2377,12 +2399,12 @@ impl App {
                 why
             ));
         }
-        if std::env::var_os("WINEDEBUG").is_none() {
+        if !native && std::env::var_os("WINEDEBUG").is_none() {
             // Keep real errors in the log but drop Wine's flood of "fixme" lines.
             cmd.env("WINEDEBUG", "fixme-all");
         }
         let overrides = g.dll_override_string();
-        if !overrides.is_empty() {
+        if !native && !overrides.is_empty() {
             // The game's overrides first; any set in play_killer's own environment still apply.
             let v = match std::env::var("WINEDLLOVERRIDES") {
                 Ok(old) if !old.is_empty() => format!("{};{}", overrides, old),
@@ -2401,7 +2423,7 @@ impl App {
             .collect();
         if !game_env.is_empty() {
             env_notes.push(format!(
-                "environment from the game's Proton options: {}",
+                "environment from the game's settings: {}",
                 game_env
                     .iter()
                     .map(|e| format!("{}={}", e.key, e.value))
@@ -2459,13 +2481,17 @@ impl App {
                 library::format_date(library::now())
             );
             let _ = writeln!(log, "# game:    {}", g.name);
-            let _ = writeln!(
-                log,
-                "# runner:  {} ({})",
-                g.runner.display(),
-                g.runner_kind.label()
-            );
-            let _ = writeln!(log, "# prefix:  {}", g.prefix.display());
+            if native {
+                let _ = writeln!(log, "# runner:  Linux program (started directly)");
+            } else {
+                let _ = writeln!(
+                    log,
+                    "# runner:  {} ({})",
+                    g.runner.display(),
+                    g.runner_kind.label()
+                );
+                let _ = writeln!(log, "# prefix:  {}", g.prefix.display());
+            }
             let _ = writeln!(
                 log,
                 "# command: {} {}",
@@ -2675,11 +2701,14 @@ impl App {
                 name: g.name.clone(),
                 installer: false,
                 path: g.exe.display().to_string(),
-                runner: self
-                    .runners
-                    .iter()
-                    .position(|r| r.path == g.runner)
-                    .unwrap_or(default_runner),
+                runner: if g.runner_kind == RunnerKind::Native {
+                    self.runners.len()
+                } else {
+                    self.runners
+                        .iter()
+                        .position(|r| r.path == g.runner)
+                        .unwrap_or(default_runner)
+                },
                 prefix: g.prefix.display().to_string(),
                 args: g.args.clone(),
                 description: g.description.clone(),
@@ -2703,17 +2732,12 @@ impl App {
     fn form_action(&mut self, a: Action) {
         let focus = self.form.focus;
         match a {
-            Action::Up | Action::BackTab => {
-                self.form.focus = if focus == 0 { FORM_ROWS - 1 } else { focus - 1 };
-                if self.form.editing.is_some() && self.form.focus == F_TYPE {
-                    self.form.focus = F_NAME;
-                }
-            }
-            Action::Down | Action::Tab => {
-                self.form.focus = (focus + 1) % FORM_ROWS;
-                if self.form.editing.is_some() && self.form.focus == F_TYPE {
-                    self.form.focus = F_PATH;
-                }
+            Action::Up | Action::BackTab | Action::Down | Action::Tab => {
+                let rows = self.form_rows();
+                let n = rows.len();
+                let at = rows.iter().position(|&r| r == focus).unwrap_or(0);
+                let up = matches!(a, Action::Up | Action::BackTab);
+                self.form.focus = rows[if up { (at + n - 1) % n } else { (at + 1) % n }];
             }
             Action::Left | Action::Right => {
                 let fwd = a == Action::Right;
@@ -2721,8 +2745,9 @@ impl App {
                     F_TYPE if self.form.editing.is_none() => {
                         self.form.installer = !self.form.installer
                     }
-                    F_RUNNER if !self.runners.is_empty() => {
-                        let n = self.runners.len();
+                    F_RUNNER => {
+                        // The last choice, after every Wine/Proton build, is Linux (native).
+                        let n = self.runners.len() + 1;
                         self.form.runner = if fwd {
                             (self.form.runner + 1) % n
                         } else {
@@ -2777,8 +2802,12 @@ impl App {
     fn form_activate(&mut self) {
         match self.form.focus {
             F_TYPE if self.form.editing.is_none() => self.form.installer = !self.form.installer,
-            F_RUNNER if !self.runners.is_empty() => {
-                self.form.runner = (self.form.runner + 1) % self.runners.len()
+            F_RUNNER => self.form.runner = (self.form.runner + 1) % (self.runners.len() + 1),
+            F_PATH if self.form_native() => {
+                self.modal = Some(Modal::AppPick {
+                    found: crate::native::find_installed(),
+                    sel: 0,
+                })
             }
             F_PATH => {
                 let start = self.picker_start(&self.form.path);
@@ -2814,13 +2843,29 @@ impl App {
             F_CATS => self.open_categories(Some(self.form.categories.clone())),
             F_SAVE => self.form_submit(),
             F_CANCEL => self.go_back(),
-            _ => self.form.focus = (self.form.focus + 1) % FORM_ROWS,
+            _ => self.form_action(Action::Down),
         }
+    }
+
+    /// The form's runner choice is Linux (native) rather than a Wine/Proton build.
+    pub fn form_native(&self) -> bool {
+        self.form.runner >= self.runners.len()
+    }
+
+    /// The form rows in use: no Type row when editing, no Type or Prefix row for Linux.
+    pub fn form_rows(&self) -> Vec<usize> {
+        let (editing, native) = (self.form.editing.is_some(), self.form_native());
+        (0..FORM_ROWS)
+            .filter(|&i| !((editing || native) && i == F_TYPE) && !(native && i == F_PREFIX))
+            .collect()
     }
 
     pub(crate) fn form_submit(&mut self) {
         let f = self.form.clone();
         let path = PathBuf::from(shellexpand(f.path.trim()));
+        if self.form_native() {
+            return self.form_submit_native(path);
+        }
         if !path.is_file() {
             return self.error(
                 "Missing file",
@@ -2994,6 +3039,92 @@ impl App {
             self.screen = Screen::Details;
             self.toast(format!("Added {}", name), false);
         }
+    }
+
+    /// Saves the form for a Linux program: a file, or a command found in PATH (`flatpak`).
+    fn form_submit_native(&mut self, path: PathBuf) {
+        let f = self.form.clone();
+        let bare = path.parent() == Some(Path::new("")) && !path.as_os_str().is_empty();
+        if f.path.trim().is_empty() {
+            return self.error(
+                "No program chosen",
+                "Press Enter on Program to pick an installed emulator or app, or to browse for a program or AppImage.",
+            );
+        }
+        if bare && runners::which(&path.to_string_lossy()).is_none() {
+            return self.error(
+                "Program not found",
+                format!("`{}` isn't installed (it isn't in PATH).", path.display()),
+            );
+        }
+        if !bare && !path.is_file() {
+            return self.error(
+                "Missing file",
+                format!("File not found:\n{}", path.display()),
+            );
+        }
+        let args = f.args.trim().to_string();
+        let mut name = f.name.trim().to_string();
+        if name.is_empty() {
+            name = match crate::native::flatpak_id(&path, &args) {
+                Some(id) => id.rsplit('.').next().unwrap_or(&id).to_string(),
+                None => {
+                    let file = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if file.to_lowercase().ends_with(".appimage") {
+                        crate::native::appimage_name(&file)
+                    } else {
+                        pretty_name(&path)
+                    }
+                }
+            };
+        }
+        let icon = Some(f.icon.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(shellexpand(s)));
+        let apply = |g: &mut Game| {
+            g.name = name.clone();
+            g.exe = path.clone();
+            g.args = args.clone();
+            g.runner = PathBuf::new();
+            g.runner_kind = RunnerKind::Native;
+            g.prefix = PathBuf::new();
+            g.description = f.description.trim().to_string();
+            g.categories = f.categories.clone();
+        };
+        if let Some(id) = f.editing.clone() {
+            if let Some(g) = self.library.get_mut(&id) {
+                apply(g);
+                if g.icon != icon {
+                    if let Some(p) = &icon {
+                        self.images.invalidate(p);
+                    }
+                    g.icon = icon;
+                }
+            }
+            self.save_library();
+            self.detail_id = id;
+            self.screen = Screen::Details;
+            return self.toast(format!("Saved {}", name), false);
+        }
+        let mut game = Game {
+            id: library::new_id(),
+            icon,
+            added: library::now(),
+            ..Default::default()
+        };
+        apply(&mut game);
+        let id = game.id.clone();
+        self.library.games.push(game);
+        self.save_library();
+        self.filter.clear();
+        self.select_game_id(&id);
+        self.detail_id = id;
+        self.detail_sel = 0;
+        self.screen = Screen::Details;
+        self.toast(format!("Added {}", name), false);
     }
 
     fn finish_install(&mut self, mut draft: Game, exe: PathBuf) {
@@ -3172,6 +3303,14 @@ impl App {
             }
             (Modal::PresetPick { entries, sel }, Hit::ListRow(i)) => {
                 let m = Modal::PresetPick { entries, sel: i };
+                if sel == i {
+                    self.modal_action(m, Action::Select)
+                } else {
+                    Some(m)
+                }
+            }
+            (Modal::AppPick { found, sel }, Hit::ListRow(i)) => {
+                let m = Modal::AppPick { found, sel: i };
                 if sel == i {
                     self.modal_action(m, Action::Select)
                 } else {
@@ -3694,6 +3833,38 @@ impl App {
                 }
                 Some(Modal::PresetPick { entries, sel })
             }
+            Modal::AppPick { found, mut sel } => {
+                let n = found.len() + 1; // + "Browse…"
+                match a {
+                    Action::Up | Action::BackTab => sel = (sel + n - 1) % n,
+                    Action::Down | Action::Tab => sel = (sel + 1) % n,
+                    Action::PageUp => sel = sel.saturating_sub(10),
+                    Action::PageDown => sel = (sel + 10).min(n - 1),
+                    Action::Home => sel = 0,
+                    Action::End => sel = n - 1,
+                    Action::Back | Action::Quit => return None,
+                    Action::Select => {
+                        let Some(fd) = found.get(sel) else {
+                            let start = self.picker_start(&self.form.path);
+                            return Some(Modal::FilePicker(FilePicker::new(
+                                start,
+                                PickTarget::FormPath,
+                                &[],
+                                false,
+                            )));
+                        };
+                        self.form.path = fd.exe.display().to_string();
+                        self.form.args = fd.args.clone();
+                        if self.form.name.trim().is_empty() {
+                            self.form.name = fd.name.clone();
+                        }
+                        self.form.focus = F_ARGS;
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(Modal::AppPick { found, sel })
+            }
             Modal::ExePick {
                 draft,
                 candidates,
@@ -3815,7 +3986,7 @@ impl App {
                 if self.form.name.trim().is_empty() {
                     self.form.name = pretty_name(&p);
                 }
-                if self.form.editing.is_none() {
+                if self.form.editing.is_none() && !self.form_native() {
                     let fname = p
                         .file_name()
                         .map(|f| f.to_string_lossy().to_lowercase())
@@ -6468,5 +6639,137 @@ exit 0
             .filter(|e| e.path().is_dir())
             .collect();
         assert!(left.iter().all(|e| e.file_name() == "backup"), "{:?}", left);
+    }
+
+    #[test]
+    fn native_programs_and_flatpaks() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut app = test_app("native");
+        let _env = env_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let base = app.paths.data.join("native");
+        let bin = base.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let out = base.join("out.txt");
+        let script = |p: &Path, tag: &str| {
+            fs::write(
+                p,
+                format!(
+                    "#!/bin/sh\necho \"{tag} $* | $DUCK\" >> '{}'\nexit 0\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let emu = base.join("My_Emu-1.2-x86_64.AppImage");
+        script(&emu, "appimage");
+        script(&bin.join("flatpak"), "flatpak");
+        let fp = base.join("flatpak");
+        fs::create_dir_all(fp.join("app/org.duckstation.DuckStation/current")).unwrap();
+        std::env::set_var("PLAY_KILLER_FLATPAK_DIRS", &fp);
+        let old_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut path = std::ffi::OsString::from(bin.as_os_str());
+        path.push(":");
+        path.push(&old_path);
+        std::env::set_var("PATH", &path);
+        let run = |app: &mut App, id: &str| {
+            app.launch(id);
+            assert!(app.running.contains_key(id), "{:?}", app.modal.is_some());
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while app.running.contains_key(id) && Instant::now() < deadline {
+                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                    app.on_event(ev);
+                }
+            }
+            assert!(!app.running.contains_key(id));
+        };
+
+        // An AppImage: Linux is the choice after every Wine/Proton build; no Type or Prefix.
+        app.open_form(None);
+        app.form.focus = F_RUNNER;
+        app.dispatch(Action::Left);
+        assert!(app.form_native());
+        assert!(!app.form_rows().contains(&F_PREFIX) && !app.form_rows().contains(&F_TYPE));
+        app.form.path = emu.display().to_string();
+        app.form.args = "-fullscreen 'my game.iso'".into();
+        app.form_submit();
+        assert!(app.modal.is_none(), "{:?}", app.modal.is_some());
+        let g = app.library.games.last().unwrap().clone();
+        assert_eq!(
+            (g.name.as_str(), g.runner_kind),
+            ("My Emu", RunnerKind::Native)
+        );
+        assert_eq!(g.prefix, PathBuf::new());
+        app.library.get_mut(&g.id).unwrap().env = vec![library::EnvVar {
+            key: "DUCK".into(),
+            value: "quack".into(),
+        }];
+        run(&mut app, &g.id);
+        assert!(app.modal.is_none());
+        let log = fs::read_to_string(app.paths.logs().join("my-emu.log")).unwrap();
+        assert!(
+            log.contains("# runner:  Linux program") && !log.contains("WINEDEBUG"),
+            "{log}"
+        );
+        assert!(app.library.get(&g.id).unwrap().last_played.is_some());
+
+        // A Flatpak emulator picked from the list of installed apps.
+        app.open_form(None);
+        app.form.runner = app.runners.len();
+        app.form.focus = F_PATH;
+        app.dispatch(Action::Select);
+        let Some(Modal::AppPick { found, .. }) = &app.modal else {
+            panic!("app list")
+        };
+        assert_eq!(found[0].name, "DuckStation");
+        app.dispatch(Action::Select);
+        assert_eq!(
+            (
+                app.form.path.as_str(),
+                app.form.args.as_str(),
+                app.form.name.as_str()
+            ),
+            ("flatpak", "run org.duckstation.DuckStation", "DuckStation")
+        );
+        app.form.args += " -batch";
+        app.form_submit();
+        if let Some(Modal::Message { text, .. }) = &app.modal {
+            panic!("{text}");
+        }
+        let d = app
+            .library
+            .games
+            .iter()
+            .find(|g| g.name == "DuckStation")
+            .expect("added")
+            .clone();
+        assert_eq!(app.runner_text(&d), "Flatpak (org.duckstation.DuckStation)");
+        run(&mut app, &d.id);
+        let ran = fs::read_to_string(&out).unwrap();
+        assert!(
+            ran.contains("appimage -fullscreen my game.iso | quack"),
+            "{ran}"
+        );
+        assert!(
+            ran.contains("flatpak run org.duckstation.DuckStation -batch |"),
+            "{ran}"
+        );
+
+        // Editing keeps it Linux; a missing Flatpak app is explained before launching.
+        app.open_form(Some(&d.id));
+        assert!(app.form_native());
+        app.library.get_mut(&d.id).unwrap().args = "run org.example.Missing".into();
+        app.launch(&d.id);
+        let Some(Modal::Message { text, .. }) = &app.modal else {
+            panic!("expected an explanation")
+        };
+        assert!(
+            text.contains("flatpak install flathub org.example.Missing"),
+            "{text}"
+        );
+        std::env::set_var("PATH", old_path);
+        std::env::remove_var("PLAY_KILLER_FLATPAK_DIRS");
     }
 }

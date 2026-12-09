@@ -1,6 +1,6 @@
 # play_killer
 
-A terminal game & application launcher for running Windows programs on Linux through **Wine** or **Proton**. It's written in Rust with [ratatui](https://ratatui.rs) + crossterm, and it has two UIs: a desktop UI and a 10-foot (TV) UI. You can drive it with the keyboard, the mouse, or a game controller (SDL3, including the 2026 Steam Controller).
+A terminal game & application launcher for running Windows programs on Linux through **Wine** or **Proton**, and Linux programs, AppImages and Flatpak apps such as emulators. It's written in Rust with [ratatui](https://ratatui.rs) + crossterm, and it has two UIs: a desktop UI and a 10-foot (TV) UI. You can drive it with the keyboard, the mouse, or a game controller (SDL3, including the 2026 Steam Controller).
 
 It never connects to a game store: you add your own installers and executables.
 
@@ -19,6 +19,7 @@ It never connects to a game store: you add your own installers and executables.
   Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
 - **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
   An installer runs in its own prefix. When it finishes, play_killer scans the prefix and asks which installed `.exe` the Play button should launch.
+- **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (Dolphin, DuckStation, PPSSPP, Flycast, PCSX2) and other Flatpak apps and AppImages are listed to pick from (see below).
 - **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, the controller profile, the last log and **Uninstall**.
 - **Proton options & Mods** per game: environment variables, DLL overrides, winecfg, runtimes through winetricks, extra launch options, running other programs in the game's prefix, and one-click switches for mod loaders (see below).
   Uninstall can also delete the prefix, but only for prefixes play_killer created. With SteamGridDB enabled there's also a **Customize Cover** button.
@@ -213,6 +214,24 @@ The **Installed** tab lists every Wine and Proton build play_killer can use: sys
 - System Wine (remove it with pacman) and Valve's Steam-managed Proton (uninstall it in Steam) are shown but locked.
 - A build that a running game or installer is using can't be removed until it stops.
 
+## Linux programs & emulators
+
+Besides Wine and Proton builds, the **Runner** row of the add/edit form has **Linux (native)** as its last choice (press ← from the first build to get there). It runs:
+- a Linux **program or script**, started directly;
+- an **AppImage** (it must be executable: `chmod +x`; most AppImages also need FUSE 2: `sudo pacman -S fuse2`);
+- a **Flatpak app**: the program is `flatpak` and the arguments start with `run <app id>`, e.g. `run org.DolphinEmu.dolphin-emu`.
+
+With Linux chosen, **Enter on Program** lists what's installed:
+- **Emulators** play_killer knows, marked ◆, whether they're Flatpaks, installed with your package manager or AppImages: Dolphin (GameCube, Wii), DuckStation (PlayStation), PPSSPP (PSP), Flycast (Dreamcast, NAOMI, Atomiswave) and PCSX2 (PlayStation 2).
+- **Other Flatpak apps**, and **AppImages** in `~/Applications`, `~/AppImages`, `~/Apps`, `~/bin`, `~/.local/bin` and `~/Downloads`.
+- **Browse for a program or AppImage…** for anything else.
+
+![Picking an installed emulator or app](docs/screenshots/app-pick.png)
+
+Picking one fills in the program, the arguments and the name. Add more arguments after them, for example a game to start (`-batch -- '/roms/My Game.chd'` for DuckStation). Linux entries get the library, categories, covers, playtime, extra launch options, environment variables (on their **Linux options** page), in-game controller remapping and the logs like any game. Prefixes, DLL overrides, winecfg and winetricks don't apply to them.
+
+Before starting, play_killer checks that the program exists and is executable, that a Flatpak app is installed, and that it isn't a Windows program. If one stops right away, it explains common causes such as a missing library or FUSE.
+
 ## Proton options & Mods (on each game's page)
 
 Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller) switch between them. Everything here applies to that game only.
@@ -314,6 +333,7 @@ Runners are also picked up from system `wine`, Steam (`compatibilitytools.d`, `s
 - **Wine:** `WINEPREFIX=<prefix> <wine> game.exe [args]`
 - **Proton:** `STEAM_COMPAT_DATA_PATH=<prefix> STEAM_COMPAT_CLIENT_INSTALL_PATH=<steam dir> <proton>/proton run game.exe [args]`
 - `.msi` files are run through `msiexec /i`.
+- **Linux:** `<program> [args]`, or `flatpak run <app id> [args]` for a Flatpak app, started in the program's folder.
 
 ## Development
 
