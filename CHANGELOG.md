@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0]
 
 - **Linux programs, AppImages and Flatpak apps** can be added and launched: choose *Linux* as
   the runner. Enter on *Program* lists installed emulators (Dolphin, DuckStation, PPSSPP,
