@@ -151,12 +151,6 @@ jobs:
           (cd dist && sha256sum *.pkg.tar.zst *-portable.tar.gz *.deb *.rpm PKGBUILD > SHA256SUMS)
           awk -v v="$ver" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md > notes.md
           cat notes.md
-      # The AUR files (PKGBUILD + .SRCINFO for play_killer and play_killer-bin) to push by hand.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aur
-          path: dist/aur
-          include-hidden-files: true
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}

@@ -16,7 +16,7 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   run Windows games on ARM64 computers (GE-Proton 10+ in WoW64 mode, so no 32-bit libraries
   are needed). Without one, play_killer explains what to install.
 - **.deb and .rpm packages** for Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora (including
-  Atomic) and openSUSE, and AUR packages (`play_killer`, `play_killer-bin`). They install
+  Atomic) and openSUSE. They install
   the controller udev rule and load `uinput` like the Arch package.
 - Proton builds and Steam games are also found in Debian/Ubuntu's Steam location
   (`~/.steam/debian-installation`) and in the Flatpak Steam library.

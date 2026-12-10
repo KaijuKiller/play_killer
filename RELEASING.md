@@ -32,7 +32,7 @@ These steps publish a release by hand. The optional **Release** workflow
    `dist/play_killer-<version>-1.{x86_64,aarch64}.rpm`
 5. **PKGBUILDs with checksums, and the Arch package** (on Arch):
    ```bash
-   scripts/release-pkgbuild.sh        # → dist/PKGBUILD and dist/aur/{play_killer,play_killer-bin}/
+   scripts/release-pkgbuild.sh        # → dist/PKGBUILD
    cd dist && makepkg -f              # → play_killer-<version>-1-x86_64.pkg.tar.zst
    ```
 6. **Checksums.**
@@ -43,11 +43,6 @@ These steps publish a release by hand. The optional **Release** workflow
    section as the notes, and upload: the `.pkg.tar.zst`, both portable
    `.tar.gz` files, the `.deb` and `.rpm` files, `PKGBUILD`, `SHA256SUMS` and
    `THIRD_PARTY_LICENSES.md`.
-8. **AUR** (after the release is published, since `play_killer-bin` downloads
-   its files). For each of `play_killer` and `play_killer-bin`, the first time:
-   `git clone ssh://aur@aur.archlinux.org/<name>.git`. Then copy `PKGBUILD` and
-   `.SRCINFO` from `dist/aur/<name>/` into the clone, commit and push. The
-   Release workflow leaves the same files in its `aur` artifact.
 
 The first time only, set the repository name everywhere first:
 `scripts/set-repo.sh <owner>/<repo>`, and commit.

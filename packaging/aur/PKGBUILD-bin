@@ -1,6 +1,6 @@
 # Maintainer: kaijukiller
-# AUR package that installs the prebuilt portable release (SDL3 built in).
-# The source package is packaging/arch/PKGBUILD (AUR: play_killer).
+# PKGBUILD that installs the prebuilt portable release (SDL3 built in), ready for the AUR
+# if the project publishes there. The source package is packaging/arch/PKGBUILD.
 pkgname=play_killer-bin
 _name=play_killer
 pkgver=0.9.0

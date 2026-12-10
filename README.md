@@ -65,7 +65,7 @@ openSUSE: `sudo zypper install --allow-unsigned-rpm ./play_killer-<version>-1.x8
 sudo pacman -U play_killer-<version>-1-x86_64.pkg.tar.zst
 ```
 
-From the AUR: `play_killer` builds from source and `play_killer-bin` installs the prebuilt release (both x86-64 and aarch64), e.g. `yay -S play_killer-bin`. Or download `PKGBUILD` from the release and run `makepkg -si` in its folder; that build links Arch's `sdl3` package.
+To build it yourself (x86-64 or aarch64), download `PKGBUILD` from the release and run `makepkg -si` in its folder; that build links Arch's `sdl3` package.
 
 **Portable build** (any distribution with glibc 2.31 or newer, including SteamOS, NixOS with nix-ld, and immutable systems):
 

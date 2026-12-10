@@ -1,8 +1,9 @@
 #!/bin/sh
 # Writes the PKGBUILDs with real checksums:
 #   dist/PKGBUILD                   source package (checksum of GitHub's tarball for the tag)
-#   dist/aur/play_killer/PKGBUILD   the same, for the AUR
-#   dist/aur/play_killer-bin/PKGBUILD  prebuilt package (checksums of the portable tarballs in dist/)
+#   dist/aur/play_killer/PKGBUILD   the same, and
+#   dist/aur/play_killer-bin/PKGBUILD  prebuilt package (checksums of the portable tarballs in dist/),
+#                                   for publishing to the AUR (not done yet)
 # Run it after the tag (e.g. v0.5.0) has been pushed to GitHub and the portable tarballs are
 # built. On Arch, it also writes each AUR folder's .SRCINFO.
 #   scripts/release-pkgbuild.sh            # uses the version from Cargo.toml
