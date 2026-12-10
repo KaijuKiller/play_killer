@@ -83,6 +83,18 @@ cd play_killer-<version>-x86_64 && ./play_killer
 
 To actually run Windows games you also need Wine (from your distribution's packages) or a Proton build. You can download those from inside play_killer: turn on Options › Proton downloads.
 
+**Offline version** (x86-64 only): `play_killer-<version>-x86_64-offline.tar.gz` is the portable build with a [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) build already inside (about 600 MB), for computers without internet access or when you don't want to set anything up. Windows games run straight away, with no Wine package or Proton download needed:
+
+```bash
+tar xzf play_killer-<version>-x86_64-offline.tar.gz
+```
+
+```bash
+cd play_killer-<version>-x86_64-offline && ./play_killer
+```
+
+The included Proton shows up as a runner when you add a game. `./install.sh` also copies it to `~/.local/share/play_killer/runners/proton/` for the installed play_killer. `OFFLINE.txt` in the folder says which GE-Proton release it is and where its source code is.
+
 ### 64-bit ARM (Raspberry Pi 4/5 and other ARM computers)
 
 play_killer itself, Linux programs, Flatpak apps and emulators run natively. Windows games need an x86-64 Wine or Proton build (GE-Proton from the ↓ Proton menu works), started through an x86 emulator:

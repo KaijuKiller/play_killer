@@ -30,6 +30,12 @@ These steps publish a release by hand. The optional **Release** workflow
    ```
    → `dist/play_killer-<version>-{x86_64,aarch64}-portable.tar.gz`, `dist/play-killer_<version>-1_{amd64,arm64}.deb`,
    `dist/play_killer-<version>-1.{x86_64,aarch64}.rpm`
+   Then the **offline version** (the x86-64 portable build with GE-Proton inside), naming the
+   GE-Proton release to include:
+   ```bash
+   scripts/package-offline.sh GE-Proton11-17
+   ```
+   → `dist/play_killer-<version>-x86_64-offline.tar.gz`
 5. **PKGBUILDs with checksums, and the Arch package** (on Arch):
    ```bash
    scripts/release-pkgbuild.sh        # → dist/PKGBUILD
@@ -37,11 +43,11 @@ These steps publish a release by hand. The optional **Release** workflow
    ```
 6. **Checksums.**
    ```bash
-   cd dist && sha256sum *.pkg.tar.zst *-portable.tar.gz *.deb *.rpm PKGBUILD > SHA256SUMS
+   cd dist && sha256sum *.pkg.tar.zst *-portable.tar.gz *-offline.tar.gz *.deb *.rpm PKGBUILD > SHA256SUMS
    ```
 7. **GitHub release.** Create a release for the tag, paste the changelog
    section as the notes, and upload: the `.pkg.tar.zst`, both portable
-   `.tar.gz` files, the `.deb` and `.rpm` files, `PKGBUILD`, `SHA256SUMS` and
+   `.tar.gz` files, the offline `.tar.gz`, the `.deb` and `.rpm` files, `PKGBUILD`, `SHA256SUMS` and
    `THIRD_PARTY_LICENSES.md`.
 
 The first time only, set the repository name everywhere first:

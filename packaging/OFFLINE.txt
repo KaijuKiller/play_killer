@@ -1,0 +1,27 @@
+play_killer @VERSION@ — offline version for x86-64 Linux, with @PROTON@ included
+
+This is the portable build (see PORTABLE.txt) with a Proton build already inside, so Windows
+games run without downloading anything: no Wine package, no Proton download, no Steam.
+It's the same play_killer as the normal portable download; only the included Proton differs.
+
+Run it straight from this folder:
+    ./play_killer
+
+@PROTON@ is in play_killer_data/data/runners/proton/ and shows up as a runner when you add
+a game. You can still install Wine or download other Proton builds next to it, and remove it
+under Options > Installed Wine/Proton... if you don't need it.
+
+To install play_killer for your user instead (~/.local/bin + app-menu entry):
+    ./install.sh
+This also copies @PROTON@ to ~/.local/share/play_killer/runners/proton/, where the installed
+play_killer finds it. ./install.sh --uninstall removes play_killer but leaves that copy
+(remove it under Options > Installed Wine/Proton...).
+
+Proton needs a 64-bit x86 PC with Vulkan graphics drivers (Mesa or NVIDIA). If a game
+needs anything else, play_killer says what when it can't start it.
+
+About @PROTON@: GE-Proton is a build of Valve's Proton (Wine, DXVK, vkd3d-proton and more)
+by GloriousEggroll, included here unmodified. Its components are under their own licenses
+(Wine: LGPL 2.1 or later), which are in its folder. The source code is at
+    @REPO@
+(release @PROTON@: @REPO@/releases/tag/@PROTON@)

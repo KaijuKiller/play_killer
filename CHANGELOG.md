@@ -51,6 +51,8 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 - **x86 emulation on ARM:** with FEX-Emu or Box64 installed, x86-64 Wine and Proton builds
   run Windows games on ARM64 computers (GE-Proton 10+ in WoW64 mode, so no 32-bit libraries
   are needed). Without one, play_killer explains what to install.
+- **Offline version**: a separate x86-64 download with GE-Proton included, so Windows games run
+  without installing Wine or downloading Proton. `install.sh` copies the included Proton along.
 - **.deb and .rpm packages** for Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora (including
   Atomic) and openSUSE. They install
   the controller udev rule and load `uinput` like the Arch package.
