@@ -183,8 +183,6 @@ fn cli_run(rest: &[String]) -> i32 {
     };
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(paths, tx);
-    // Started from a shortcut: Gamescope only when the game's own options ask for it.
-    app.ui_mode = config::UiMode::Desktop;
     let (id, name) = match shortcuts::find(&app.library.games, &query) {
         Ok(g) => (g.id.clone(), g.name.clone()),
         Err(e) => {

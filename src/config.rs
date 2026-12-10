@@ -130,8 +130,6 @@ pub struct Settings {
     pub controller: bool,
     /// Remap controllers in games using per-game profiles (virtual devices via uinput).
     pub ingame_remap: bool,
-    /// Games started from the 10-foot UI run through Gamescope when it's installed.
-    pub tenfoot_gamescope: bool,
     /// Runner pre-selected when adding a game (path of the runner).
     pub default_runner: Option<PathBuf>,
     /// Desktop UI: show the side menu (game list by category).
@@ -162,7 +160,6 @@ impl Default for Settings {
             update_checked: 0,
             controller: true,
             ingame_remap: true,
-            tenfoot_gamescope: true,
             default_runner: None,
             sidebar: true,
             collapsed: Vec::new(),

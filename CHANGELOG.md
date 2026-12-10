@@ -22,8 +22,7 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   non-Steam game, with its cover.
 - **GameMode, MangoHud and Gamescope** switches on each game's options page, with Gamescope's
   own options (`-f` by default). Missing tools stop the launch with the install command for
-  your distribution. Games started from the 10-foot UI run through Gamescope when it's
-  installed (Options › Gamescope (10-foot UI)).
+  your distribution.
 - While a game runs, the controller no longer moves play_killer's menus behind it.
 - **More emulators.** RetroArch, RPCS3, Cemu, Ryujinx (Ryubing), xemu, Azahar, melonDS,
   mGBA and DOSBox Staging are found when installed (Flatpak, package or AppImage), start

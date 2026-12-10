@@ -276,7 +276,6 @@ pub enum OptRow {
     Updates,
     Controller,
     Controls,
-    TenfootGamescope,
     Runners,
     DefaultRunner,
     Rescan,
@@ -1510,7 +1509,6 @@ impl App {
             OptRow::Updates,
             OptRow::Controller,
             OptRow::Controls,
-            OptRow::TenfootGamescope,
             OptRow::Runners,
             OptRow::DefaultRunner,
             OptRow::Rescan,
@@ -2729,10 +2727,9 @@ impl App {
             })
         };
         let mut problems = problems;
-        let tools = self.launch_tools(g, installer);
         if !installer {
             let flatpak = native && crate::native::flatpak_id(exe, args).is_some();
-            problems.extend(tools.problems(flatpak));
+            problems.extend(g.tools.problems(flatpak));
         }
         if problems
             .iter()
@@ -2865,16 +2862,13 @@ impl App {
         for e in &game_env {
             cmd.env(&e.key, &e.value);
         }
-        if !installer && tools.any() {
-            cmd = tools.wrap(cmd);
-            if !g.tools.gamescope && tools.gamescope {
-                env_notes.push("Gamescope: on for games started from the 10-foot UI".into());
-            }
+        if !installer && g.tools.any() {
+            cmd = g.tools.wrap(cmd);
             env_notes.push(format!(
                 "started through {}",
                 crate::tools::Tool::ALL
                     .iter()
-                    .filter(|t| tools.on(**t))
+                    .filter(|t| g.tools.on(**t))
                     .map(|t| t.name())
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -3002,20 +2996,6 @@ impl App {
             ws: wineserver_for(g),
             direct,
         })
-    }
-
-    /// The tools a launch really uses: the game's own, plus Gamescope when started from the
-    /// 10-foot UI (Options › Gamescope (10-foot UI); skipped if it isn't installed).
-    fn launch_tools(&self, g: &Game, installer: bool) -> crate::tools::Tools {
-        let mut tools = g.tools.clone();
-        if !installer
-            && self.tenfoot()
-            && self.settings.tenfoot_gamescope
-            && runners::which("gamescope").is_some()
-        {
-            tools.gamescope = true;
-        }
-        tools
     }
 
     /// The game being played (not a tool such as winecfg), if any.
@@ -3833,9 +3813,6 @@ impl App {
                 });
             }
             OptRow::Controller => self.settings.controller = !self.settings.controller,
-            OptRow::TenfootGamescope => {
-                self.settings.tenfoot_gamescope = !self.settings.tenfoot_gamescope
-            }
             OptRow::Controls => {
                 self.open_controls();
                 self.modal = None;
@@ -8190,31 +8167,5 @@ exit 0
         // A prefix tool (winecfg…) isn't a game: the menus still work.
         app.tool_runs.insert("g".into(), "winecfg".into());
         assert!(!app.playing());
-    }
-
-    #[test]
-    fn gamescope_only_when_chosen_or_from_the_ten_foot_ui() {
-        let mut app = test_app("gamescope-default");
-        let mut g = Game {
-            id: "o".into(),
-            name: "O".into(),
-            ..Default::default()
-        };
-        assert!(!app.launch_tools(&g, false).gamescope, "desktop UI: off");
-        g.tools.gamescope = true;
-        assert!(app.launch_tools(&g, false).gamescope);
-        g.tools.gamescope = false;
-        app.ui_mode = UiMode::TenFoot;
-        // On from the 10-foot UI only where it's installed (it isn't in the test environment).
-        assert_eq!(
-            app.launch_tools(&g, false).gamescope,
-            runners::which("gamescope").is_some()
-        );
-        assert!(
-            !app.launch_tools(&g, true).gamescope,
-            "never for installers"
-        );
-        app.settings.tenfoot_gamescope = false;
-        assert!(!app.launch_tools(&g, false).gamescope);
     }
 }

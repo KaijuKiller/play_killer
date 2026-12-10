@@ -36,7 +36,6 @@ It never connects to a game store: you add your own installers and executables.
   - **Proton downloads**: turning it on adds a **↓ Proton** button next to Options. From there you can download GE-Proton, Wine-GE or Kron4ek Wine builds straight from GitHub releases. Progress bars appear in the library grid panel.
   - **SteamGridDB covers**: turning it on adds **Customize Cover** to each game page (needs a free API key from steamgriddb.com → Preferences → API). You can browse covers and icons for a game and apply one. With the key set, games you add get a cover automatically: play_killer looks up the game's name and uses the top-rated cover, only when the name clearly matches (otherwise the game keeps the default art). **Covers for new games** turns this off, and **Fetch missing covers** looks up every game without one, for example a library added before you entered the key. Without a key nothing is looked up or downloaded.
   - Controller on/off, default runner, rescan runners
-  - **Gamescope (10-foot UI)**: on by default; games started from the 10-foot UI run through Gamescope when it's installed. From the desktop UI, Gamescope is used only for games where you switch it on.
   - **Installed Wine/Proton…**: see and remove installed versions (see below)
   - **Controls & presets…**: an input mapping screen (see below)
 
@@ -375,7 +374,7 @@ Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller
 - **MangoHud**: an overlay with the frame rate, frame times and CPU/GPU load. A Flatpak app gets it through the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension instead of the `mangohud` program.
 - **Gamescope**: runs the game in its own compositor, for scaling, frame limits or HDR. **Gamescope options** are `-f` (full screen) unless you change them, e.g. `-f -W 2560 -H 1440 -r 60`. With MangoHud also on, the overlay runs inside Gamescope (`--mangoapp`).
 
-They apply to the game and its launch options, not to installers, winecfg or other tools. Games started from the 10-foot UI also run through Gamescope when it's installed, unless you switch off Options › **Gamescope (10-foot UI)**. The game's log shows the full command.
+They apply to the game and its launch options, not to installers, winecfg or other tools. The game's log shows the full command.
 
 The rest of the page (Wine and Proton games):
 - **Run winecfg**: Wine's own settings for the game's prefix (Windows version, per-DLL overrides, drives, audio).
