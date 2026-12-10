@@ -97,7 +97,7 @@ Controller input uses **SDL3**. SDL3 is required for the 2nd-generation (2026) S
 Link against the system SDL3:
 
 ```bash
-sudo pacman -S sdl3        # Debian/Ubuntu 25.04+: libsdl3-dev · Fedora: SDL3-devel
+sudo pacman -S sdl3        # Debian 13+/Ubuntu 25.04+: libsdl3-dev · Fedora/openSUSE: SDL3-devel
 cargo build --release
 ```
 

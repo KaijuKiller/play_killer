@@ -50,6 +50,61 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --features static-sdl
 
+  arm64:
+    name: Test on 64-bit ARM
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y $SDL3_BUILD_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --features static-sdl
+
+  distros:
+    name: Build with the system SDL3 on ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arch Linux
+            image: archlinux:latest
+            setup: pacman -Syu --noconfirm --needed base-devel git curl sdl3
+          - name: Fedora
+            image: fedora:latest
+            setup: dnf install -y gcc git curl pkgconf-pkg-config SDL3-devel
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed:latest
+            setup: zypper --non-interactive install gcc git curl tar gzip pkgconf-pkg-config SDL3-devel
+          - name: Debian 13
+            image: debian:13
+            setup: apt-get update && apt-get install -y build-essential git curl ca-certificates pkg-config libsdl3-dev
+          - name: Ubuntu 26.04
+            image: ubuntu:26.04
+            setup: apt-get update && apt-get install -y build-essential git curl ca-certificates pkg-config libsdl3-dev
+    steps:
+      - name: Packages
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+
+  portable:
+    name: Portable build (glibc 2.31)
+    runs-on: ubuntu-24.04
+    container: ubuntu:20.04
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates git build-essential
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build (checks that only glibc is linked)
+        run: scripts/build-portable.sh
+
   licenses:
     name: Licenses & advisories
     runs-on: ubuntu-24.04
