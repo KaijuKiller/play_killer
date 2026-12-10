@@ -63,6 +63,8 @@ pub enum Action {
 /// Clickable regions recorded while drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
+    /// A row of the Themes screen.
+    ThemeRow(usize),
     Tile(usize),
     TopAdd,
     TopProton,
@@ -228,6 +230,8 @@ pub enum Screen {
     Saves,
     /// One game's save locations and backups.
     GameSaves,
+    /// Choosing and editing colour themes.
+    Themes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +241,7 @@ pub enum OptRow {
     Sidebar,
     Categories,
     Theme,
+    Themes,
     Images,
     ProtonDl,
     Sgdb,
@@ -408,6 +413,7 @@ pub enum ConfirmKind {
     },
     RemoveRunner(String),
     DeletePreset(String),
+    DeleteTheme(String),
     DeleteRunner {
         name: String,
         root: PathBuf,
@@ -460,6 +466,8 @@ pub enum TextTarget {
     },
     /// Text typed on a game's Proton options or Mods page.
     Game(GameText),
+    /// Text typed on the Themes screen.
+    Theme(crate::themecfg::ThemeText),
 }
 
 #[derive(Debug, Clone)]
@@ -552,6 +560,7 @@ impl Modal {
             ConfirmKind::Uninstall { .. } => vec!["Remove from library", "Cancel"],
             ConfirmKind::RemoveRunner(_)
             | ConfirmKind::DeletePreset(_)
+            | ConfirmKind::DeleteTheme(_)
             | ConfirmKind::DeleteCategory { .. }
             | ConfirmKind::DeleteRunner { .. } => vec!["Delete", "Cancel"],
             ConfirmKind::DownloadForeign(_) => vec!["Download anyway", "Cancel"],
@@ -1020,6 +1029,9 @@ pub struct App {
     pub save_info: HashMap<String, crate::savescfg::SaveInfo>,
     /// Where Back on a game's Saves page goes: its game page or the Saves screen.
     pub saves_return: Screen,
+    /// Themes screen: selected row, and the screen to go back to.
+    pub theme_sel: usize,
+    pub theme_return: Screen,
     pub form: Form,
     pub options_sel: usize,
     pub proton: ProtonState,
@@ -1122,6 +1134,8 @@ impl App {
             save_job: None,
             save_info: HashMap::new(),
             saves_return: Screen::Details,
+            theme_sel: 0,
+            theme_return: Screen::Library,
             form: Form::default(),
             options_sel: 0,
             proton: ProtonState {
@@ -1391,6 +1405,7 @@ impl App {
             OptRow::Sidebar,
             OptRow::Categories,
             OptRow::Theme,
+            OptRow::Themes,
             OptRow::Images,
             OptRow::ProtonDl,
             OptRow::Sgdb,
@@ -1539,6 +1554,7 @@ impl App {
             Screen::GameOpts | Screen::Mods | Screen::Saves | Screen::GameSaves => {
                 self.page_action(a)
             }
+            Screen::Themes => self.themes_action(a),
         }
     }
 
@@ -1653,6 +1669,7 @@ impl App {
                 self.launch_run(&id, Run::Option(i));
             }
             Hit::PageRow(i) => self.page_click(i),
+            Hit::ThemeRow(i) => self.theme_click(i),
             Hit::CtlTab(i) => self.set_ctl_tab(i),
             Hit::IgBar(i) => {
                 self.ig_focus = IgFocus::Bar(i);
@@ -1884,6 +1901,7 @@ impl App {
             Screen::GameOpts | Screen::Mods | Screen::Saves | Screen::GameSaves => {
                 self.page_action(Action::Back)
             }
+            Screen::Themes => self.themes_action(Action::Back),
             Screen::Controls => {
                 self.capture = None;
                 self.screen = self.ctl_return;
@@ -3487,6 +3505,11 @@ impl App {
                 self.open_controls();
                 self.modal = None;
             }
+            OptRow::Themes => {
+                if fwd {
+                    self.open_themes();
+                }
+            }
             OptRow::Runners => {
                 self.open_runners();
                 self.modal = None;
@@ -3682,7 +3705,7 @@ impl App {
                         self.change_option(true);
                         if matches!(
                             self.option_rows()[self.options_sel.min(n - 1)],
-                            OptRow::Controls | OptRow::Runners
+                            OptRow::Controls | OptRow::Runners | OptRow::Themes
                         ) {
                             return None;
                         }
@@ -3750,6 +3773,10 @@ impl App {
                             (ConfirmKind::RestoreSave { game_id, path, .. }, _) => {
                                 let (g, p) = (game_id.clone(), path.clone());
                                 self.restore_save(&g, p);
+                            }
+                            (ConfirmKind::DeleteTheme(name), _) => {
+                                let name = name.clone();
+                                self.delete_theme(&name);
                             }
                             (ConfirmKind::DeleteBackup { game_id, path, .. }, _) => {
                                 let (g, p) = (game_id.clone(), path.clone());
@@ -3898,6 +3925,7 @@ impl App {
                                 return Some(Modal::Categories { pick, sel });
                             }
                             TextTarget::Game(t) => return self.game_text_done(t, title, value),
+                            TextTarget::Theme(t) => return self.theme_text_done(t, title, value),
                             TextTarget::RenameCategory { old, mut pick, sel } => {
                                 let new = value.trim().to_string();
                                 if !new.is_empty() && new != old {

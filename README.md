@@ -27,7 +27,7 @@ It never connects to a game store: you add your own installers and executables.
 - **⚙ Options** (the red gear button, top right):
   - Default UI: Desktop / 10-foot. **F2** (or the controller's Back/Select button) switches between them any time.
   - Library display: Icons + names / Game boxes
-  - Color theme: **entropy** (red on near-black, the default), emerald, cobalt, amber, amethyst, mono. On terminals that don't announce 24-bit colour (`COLORTERM`), hand-picked 256-colour values are used; `PLAY_KILLER_COLORS=256` or `truecolor` overrides the detection.
+  - Color theme: **entropy** (red on near-black, the default), emerald, cobalt, amber, amethyst, mono, **terminal** (your terminal's own colours), **contrast** (high contrast) and **no-color**, plus your own themes (see [Themes](#themes)). On terminals that don't announce 24-bit colour (`COLORTERM`), hand-picked 256-colour values are used; `PLAY_KILLER_COLORS=256` or `truecolor` overrides the detection.
   - Side menu (desktop): Shown / Hidden
   - **Categories…**: create, rename, reorder and delete categories
   - Images: Auto / Force imgcat / ASCII art
@@ -154,7 +154,30 @@ In the desktop UI, ← from the leftmost grid column moves into the side menu an
 
 ![Choosing a game's categories](docs/screenshots/categories.png)
 
-![The six themes: entropy, emerald, cobalt, amber, amethyst and mono](docs/screenshots/themes.png)
+![The built-in themes: entropy, emerald, cobalt, amber, amethyst, mono, terminal, contrast and no-color](docs/screenshots/themes.png)
+
+## Themes
+
+Options › *Color theme* switches themes with ←/→. Options › *Edit themes…* opens the Themes screen:
+
+- **Enter** on a theme uses it; **New theme** makes an editable copy of the current one.
+- A custom theme's colours are listed below it. Enter types a colour; ←/→ makes it lighter or darker. A preview of the launcher in the theme sits beside the list, and *Readability* warns about colour pairs that are hard to read (WCAG contrast below 4.5:1 for text, 3:1 for bold labels, hints and markers).
+- **Del** deletes a custom theme.
+
+Custom themes are plain files, `~/.config/play_killer/themes/<name>.theme`, so they can be written by hand and shared:
+
+```
+base = cobalt          # missing colours come from this built-in theme (default: entropy)
+accent = #e0603a       # #rrggbb or #rgb
+selection = black      # or a terminal colour: default, red, bright-blue, dark-gray…
+line = 240             # or a 256-colour index
+```
+
+The colour names are `background`, `surface`, `text`, `dim`, `highlight`, `line`, `accent`, `bright`, `on_accent`, `dark`, `mid`, `selection`, `border`, `danger` and `ok`; a file written by play_killer lists all of them with what they colour. *Read theme files again* picks up changes made by hand.
+
+The **terminal** theme uses the 16 colours your terminal defines, so it follows the terminal's own colour scheme (light or dark). The **no-color** theme draws without colours, marking selections and bars in reverse video and accents in bold; it is used automatically when the [`NO_COLOR`](https://no-color.org) environment variable is set.
+
+![The Themes screen: the theme list, a custom theme's colours and a live preview](docs/screenshots/themes-editor.png)
 
 ## In-game controller remapping (Options › Controls › *In-game*)
 
@@ -409,6 +432,7 @@ Other environment variables:
 - `PLAY_KILLER_MAPPER_EXE=<path>` uses another binary as the in-game remapping helper (for testing).
 
 - `PLAY_KILLER_COLORS=256|truecolor` forces the colour depth.
+- `NO_COLOR=1` uses the no-color theme.
 - `PLAY_KILLER_X86_EMU=fex|box64|none` overrides the x86 emulator detection on ARM.
 - `PLAY_KILLER_DISTRO=arch|steamos|debian|fedora|atomic|suse|other` picks which distribution's install commands fix suggestions show.
 

@@ -1,5 +1,10 @@
-//! Colour themes. The default, `entropy`, is red on a warm near-black. Every theme shares the
-//! same near-black neutrals and swaps the accent colours.
+//! Colour themes. The default, `entropy`, is red on a warm near-black. The accent themes share
+//! the same near-black neutrals and swap the accent colours; `terminal` uses the terminal's own
+//! palette, `contrast` is high-contrast, and `no-color` (also chosen by the `NO_COLOR`
+//! environment variable) draws without colours, marking selections in reverse video.
+//!
+//! Custom themes are `<name>.theme` files in the config folder's `themes/` directory, with one
+//! `key = value` line per colour (see `KEYS`); missing colours come from `base` (a built-in).
 //!
 //! Colours are 24-bit RGB. On terminals that don't announce 24-bit colour
 //! (`COLORTERM=truecolor` or `24bit`), each theme uses hand-picked 256-colour values and the
@@ -7,7 +12,9 @@
 //! the detection.
 
 use ratatui::style::Color;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
@@ -138,6 +145,10 @@ pub fn detect() {
     let forced = std::env::var("PLAY_KILLER_COLORS").unwrap_or_default();
     let colorterm = std::env::var("COLORTERM").unwrap_or_default();
     TRUECOLOR.store(truecolor(&forced, &colorterm), Ordering::Relaxed);
+    NO_COLOR.store(
+        std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+        Ordering::Relaxed,
+    );
 }
 
 fn truecolor(forced: &str, colorterm: &str) -> bool {
@@ -148,18 +159,113 @@ fn truecolor(forced: &str, colorterm: &str) -> bool {
     }
 }
 
-/// Every theme, in the colour depth this terminal supports.
-pub fn all() -> &'static [Theme] {
-    if TRUECOLOR.load(Ordering::Relaxed) {
-        TRUE
-    } else {
-        FALLBACK
+static NO_COLOR: AtomicBool = AtomicBool::new(false);
+
+/// `NO_COLOR` is set (to anything but an empty string): use the `no-color` theme.
+pub fn no_color_env() -> bool {
+    NO_COLOR.load(Ordering::Relaxed)
+}
+
+/// Built-in themes after the accent ones (the same in both colour depths).
+fn extras() -> [Theme; 3] {
+    use Color::*;
+    let terminal = Theme {
+        name: "terminal",
+        bg: Reset,
+        surface: Reset,
+        fg: Reset,
+        dim: Gray,
+        white: White,
+        line: DarkGray,
+        accent: Red,
+        bright: LightRed,
+        accent_fg: White,
+        dark: DarkGray,
+        mid: Red,
+        select_bg: DarkGray,
+        border: DarkGray,
+        danger: LightRed,
+        ok: Green,
+    };
+    let c = |hex: u32| if truecolor_on() { rgb(hex) } else { idx(hex) };
+    let contrast = Theme {
+        name: "contrast",
+        bg: c(0x000000),
+        surface: c(0x000000),
+        fg: c(0xffffff),
+        dim: c(0xd0d0d0),
+        white: c(0xffffff),
+        line: c(0x9a9a9a),
+        accent: c(0xffd700),
+        bright: c(0xffff5f),
+        accent_fg: c(0x000000),
+        dark: c(0x1c3a8a),
+        mid: c(0x3557c4),
+        select_bg: c(0x1c3a8a),
+        border: c(0xffffff),
+        danger: c(0xff6b6b),
+        ok: c(0x5fff87),
+    };
+    // Drawn with these markers, then turned into plain text, bold and reverse video
+    // (`no_color_pass`).
+    let no_color = Theme {
+        name: "no-color",
+        bg: Reset,
+        surface: Reset,
+        fg: Reset,
+        dim: Reset,
+        white: Indexed(15),
+        line: Indexed(8),
+        accent: Indexed(1),
+        bright: Indexed(9),
+        accent_fg: Reset,
+        dark: Indexed(0),
+        mid: Reset,
+        select_bg: Indexed(0),
+        border: Reset,
+        danger: Indexed(9),
+        ok: Indexed(2),
+    };
+    [terminal, contrast, no_color]
+}
+
+fn truecolor_on() -> bool {
+    TRUECOLOR.load(Ordering::Relaxed)
+}
+
+/// Custom themes, as read from their files (24-bit colours).
+static CUSTOM: RwLock<Vec<Theme>> = RwLock::new(Vec::new());
+
+/// Every theme, in the colour depth this terminal supports: the built-ins, then custom ones.
+pub fn all() -> Vec<Theme> {
+    let mut v: Vec<Theme> = if truecolor_on() { TRUE } else { FALLBACK }.to_vec();
+    v.extend(extras());
+    if let Ok(c) = CUSTOM.read() {
+        v.extend(
+            c.iter()
+                .map(|t| if truecolor_on() { *t } else { to_256(*t) }),
+        );
     }
+    v
+}
+
+/// The default theme (entropy).
+pub fn default_theme() -> Theme {
+    if truecolor_on() {
+        TRUE[0]
+    } else {
+        FALLBACK[0]
+    }
+}
+
+pub fn is_builtin(name: &str) -> bool {
+    TRUE.iter().any(|t| t.name.eq_ignore_ascii_case(name))
+        || extras().iter().any(|t| t.name.eq_ignore_ascii_case(name))
 }
 
 /// The Options button is always the entropy theme's red, whatever theme is active.
 pub fn options_red() -> Color {
-    all()[0].accent
+    default_theme().accent
 }
 
 /// Old theme names from play_killer 0.5 and earlier.
@@ -184,6 +290,476 @@ pub fn by_name(name: &str) -> Theme {
     all()[index_of(name)]
 }
 
+/// The theme as stored (24-bit colours) for editing: a custom theme as read, a built-in in
+/// its 24-bit form.
+pub fn source(name: &str) -> Theme {
+    if let Some(t) = CUSTOM.read().ok().and_then(|c| {
+        c.iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+            .copied()
+    }) {
+        return t;
+    }
+    TRUE.iter()
+        .copied()
+        .chain(extras())
+        .find(|t| t.name.eq_ignore_ascii_case(canonical(name)))
+        .unwrap_or(TRUE[0])
+}
+
+fn to_256(t: Theme) -> Theme {
+    let m = |c: Color| match c {
+        Color::Rgb(r, g, b) => {
+            Color::Indexed(nearest(((r as u32) << 16) | ((g as u32) << 8) | b as u32))
+        }
+        c => c,
+    };
+    let mut o = t;
+    for slot in Slot::ALL {
+        let v = m(*slot.get(&t));
+        *slot.get_mut(&mut o) = v;
+    }
+    o
+}
+
+// ------------------------------------------------------------------ theme files
+
+/// One colour of a theme, as named in theme files and the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Background,
+    Surface,
+    Text,
+    Dim,
+    Highlight,
+    Line,
+    Accent,
+    Bright,
+    OnAccent,
+    Dark,
+    Mid,
+    Selection,
+    Border,
+    Danger,
+    Ok,
+}
+
+impl Slot {
+    pub const ALL: [Slot; 15] = [
+        Slot::Background,
+        Slot::Surface,
+        Slot::Text,
+        Slot::Dim,
+        Slot::Highlight,
+        Slot::Line,
+        Slot::Accent,
+        Slot::Bright,
+        Slot::OnAccent,
+        Slot::Dark,
+        Slot::Mid,
+        Slot::Selection,
+        Slot::Border,
+        Slot::Danger,
+        Slot::Ok,
+    ];
+
+    /// The key in theme files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Slot::Background => "background",
+            Slot::Surface => "surface",
+            Slot::Text => "text",
+            Slot::Dim => "dim",
+            Slot::Highlight => "highlight",
+            Slot::Line => "line",
+            Slot::Accent => "accent",
+            Slot::Bright => "bright",
+            Slot::OnAccent => "on_accent",
+            Slot::Dark => "dark",
+            Slot::Mid => "mid",
+            Slot::Selection => "selection",
+            Slot::Border => "border",
+            Slot::Danger => "danger",
+            Slot::Ok => "ok",
+        }
+    }
+
+    /// What it colours.
+    pub fn about(self) -> &'static str {
+        match self {
+            Slot::Background => "window background",
+            Slot::Surface => "tiles and popups",
+            Slot::Text => "main text",
+            Slot::Dim => "hints and labels",
+            Slot::Highlight => "emphasised text",
+            Slot::Line => "faint lines, disabled text",
+            Slot::Accent => "markers, buttons, the selection marker",
+            Slot::Bright => "highlighted names",
+            Slot::OnAccent => "text on accent-coloured buttons",
+            Slot::Dark => "top and status bars, section headers",
+            Slot::Mid => "tints between dark and accent",
+            Slot::Selection => "background of the selected row",
+            Slot::Border => "borders and dividers",
+            Slot::Danger => "errors and warnings",
+            Slot::Ok => "success, running games",
+        }
+    }
+
+    pub fn get(self, t: &Theme) -> &Color {
+        match self {
+            Slot::Background => &t.bg,
+            Slot::Surface => &t.surface,
+            Slot::Text => &t.fg,
+            Slot::Dim => &t.dim,
+            Slot::Highlight => &t.white,
+            Slot::Line => &t.line,
+            Slot::Accent => &t.accent,
+            Slot::Bright => &t.bright,
+            Slot::OnAccent => &t.accent_fg,
+            Slot::Dark => &t.dark,
+            Slot::Mid => &t.mid,
+            Slot::Selection => &t.select_bg,
+            Slot::Border => &t.border,
+            Slot::Danger => &t.danger,
+            Slot::Ok => &t.ok,
+        }
+    }
+
+    pub fn get_mut(self, t: &mut Theme) -> &mut Color {
+        match self {
+            Slot::Background => &mut t.bg,
+            Slot::Surface => &mut t.surface,
+            Slot::Text => &mut t.fg,
+            Slot::Dim => &mut t.dim,
+            Slot::Highlight => &mut t.white,
+            Slot::Line => &mut t.line,
+            Slot::Accent => &mut t.accent,
+            Slot::Bright => &mut t.bright,
+            Slot::OnAccent => &mut t.accent_fg,
+            Slot::Dark => &mut t.dark,
+            Slot::Mid => &mut t.mid,
+            Slot::Selection => &mut t.select_bg,
+            Slot::Border => &mut t.border,
+            Slot::Danger => &mut t.danger,
+            Slot::Ok => &mut t.ok,
+        }
+    }
+}
+
+const NAMED: [(&str, Color); 17] = [
+    ("default", Color::Reset),
+    ("black", Color::Black),
+    ("red", Color::Red),
+    ("green", Color::Green),
+    ("yellow", Color::Yellow),
+    ("blue", Color::Blue),
+    ("magenta", Color::Magenta),
+    ("cyan", Color::Cyan),
+    ("gray", Color::Gray),
+    ("dark-gray", Color::DarkGray),
+    ("bright-red", Color::LightRed),
+    ("bright-green", Color::LightGreen),
+    ("bright-yellow", Color::LightYellow),
+    ("bright-blue", Color::LightBlue),
+    ("bright-magenta", Color::LightMagenta),
+    ("bright-cyan", Color::LightCyan),
+    ("white", Color::White),
+];
+
+/// A colour in a theme file: `#rrggbb`, `#rgb`, a terminal colour name (`red`,
+/// `bright-blue`, `default`…) or a 256-colour index (`0`–`255`).
+pub fn parse_color(s: &str) -> Option<Color> {
+    let s = s.trim().to_ascii_lowercase().replace('_', "-");
+    if let Some(h) = s.strip_prefix('#') {
+        let h = match h.len() {
+            3 => h.chars().flat_map(|c| [c, c]).collect(),
+            6 => h.to_string(),
+            _ => return None,
+        };
+        let v = u32::from_str_radix(&h, 16).ok()?;
+        return Some(rgb(v));
+    }
+    if let Ok(i) = s.parse::<u8>() {
+        return Some(Color::Indexed(i));
+    }
+    let s = s.replace("light-", "bright-").replace("grey", "gray");
+    NAMED.iter().find(|(n, _)| *n == s).map(|(_, c)| *c)
+}
+
+/// How a colour is written in a theme file.
+pub fn format_color(c: Color) -> String {
+    match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::Indexed(i) => i.to_string(),
+        c => NAMED
+            .iter()
+            .find(|(_, n)| *n == c)
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_else(|| "default".into()),
+    }
+}
+
+/// A theme name that works as a file name: letters, digits, `-` and `_`.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Reads a theme file. Unknown keys and bad colours are errors so typos don't go unnoticed.
+pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
+    let mut base = None;
+    let mut set: Vec<(Slot, Color)> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("line {}: expected key = value", n + 1));
+        };
+        // a comment after the value starts with " #" (a colour's own # follows "=")
+        let v = v.trim();
+        let v = v.split(" #").next().unwrap_or(v).trim();
+        let k = k.trim().to_ascii_lowercase();
+        if k == "base" {
+            if !TRUE.iter().chain(extras().iter()).any(|t| t.name == v) {
+                return Err(format!("line {}: unknown base theme \"{}\"", n + 1, v));
+            }
+            base = Some(v.to_string());
+            continue;
+        }
+        let Some(slot) = Slot::ALL.iter().find(|s| s.key() == k) else {
+            return Err(format!("line {}: unknown colour \"{}\"", n + 1, k));
+        };
+        let Some(c) = parse_color(v) else {
+            return Err(format!("line {}: \"{}\" isn't a colour", n + 1, v));
+        };
+        set.push((*slot, c));
+    }
+    let mut t = source(base.as_deref().unwrap_or("entropy"));
+    t.name = leak(name);
+    for (slot, c) in set {
+        *slot.get_mut(&mut t) = c;
+    }
+    Ok(t)
+}
+
+/// Custom theme names live as long as the program (there are only ever a few).
+fn leak(name: &str) -> &'static str {
+    if let Some(t) = CUSTOM
+        .read()
+        .ok()
+        .and_then(|c| c.iter().find(|t| t.name == name).copied())
+    {
+        return t.name;
+    }
+    Box::leak(name.to_string().into_boxed_str())
+}
+
+/// The text of a theme file.
+pub fn serialize(t: &Theme) -> String {
+    let mut s = format!(
+        "# play_killer theme \"{}\". Colours: #rrggbb, a terminal colour name (red, bright-blue,\n# default…) or a 256-colour index. Edit it in play_killer (Options › Edit themes) or here.\n",
+        t.name
+    );
+    for slot in Slot::ALL {
+        s.push_str(&format!(
+            "{:<11}= {:<9} # {}\n",
+            slot.key(),
+            format_color(*slot.get(t)),
+            slot.about()
+        ));
+    }
+    s
+}
+
+/// Reads every `*.theme` file in `dir`, replacing the custom themes. Returns the files that
+/// couldn't be read, with why.
+pub fn load(dir: &Path) -> Vec<String> {
+    let mut themes: Vec<Theme> = Vec::new();
+    let mut errors = Vec::new();
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .map(|r| r.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.sort();
+    for f in files {
+        if f.extension().and_then(|e| e.to_str()) != Some("theme") {
+            continue;
+        }
+        let Some(name) = f.file_stem().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !valid_name(name) || is_builtin(name) {
+            errors.push(format!(
+                "{}: use another name (letters, digits, - and _; not a built-in theme's)",
+                f.display()
+            ));
+            continue;
+        }
+        match std::fs::read_to_string(&f)
+            .map_err(|e| e.to_string())
+            .and_then(|text| parse(name, &text))
+        {
+            Ok(t) => themes.push(t),
+            Err(e) => errors.push(format!("{}: {}", f.display(), e)),
+        }
+    }
+    if let Ok(mut c) = CUSTOM.write() {
+        *c = themes;
+    }
+    errors
+}
+
+/// Writes a custom theme's file and updates it in the list.
+pub fn save(dir: &Path, t: &Theme) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(format!("{}.theme", t.name)), serialize(t))?;
+    if let Ok(mut c) = CUSTOM.write() {
+        match c.iter_mut().find(|o| o.name == t.name) {
+            Some(o) => *o = *t,
+            None => c.push(*t),
+        }
+    }
+    Ok(())
+}
+
+/// Deletes a custom theme's file.
+pub fn delete(dir: &Path, name: &str) -> std::io::Result<()> {
+    let f = dir.join(format!("{}.theme", name));
+    if f.exists() {
+        std::fs::remove_file(f)?;
+    }
+    if let Ok(mut c) = CUSTOM.write() {
+        c.retain(|t| t.name != name);
+    }
+    Ok(())
+}
+
+/// A name for a copy of `name` that isn't taken: "name-2", "name-3"…
+pub fn free_name(base: &str) -> String {
+    let base: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(28)
+        .collect();
+    let base = if base.is_empty() {
+        "custom".into()
+    } else {
+        base
+    };
+    let taken = |n: &str| all().iter().any(|t| t.name.eq_ignore_ascii_case(n));
+    (2..)
+        .map(|i| format!("{}-{}", base, i))
+        .find(|n| !taken(n))
+        .unwrap()
+}
+
+// ------------------------------------------------------------------ editing helpers
+
+fn rgb_of(c: Color) -> Option<(f64, f64, f64)> {
+    match c {
+        Color::Rgb(r, g, b) => Some((r as f64, g as f64, b as f64)),
+        Color::Indexed(i) if i >= 16 => {
+            let (r, g, b) = xterm(i);
+            Some((r as f64, g as f64, b as f64))
+        }
+        _ => None,
+    }
+}
+
+/// Lighter (`step` > 0) or darker, keeping the hue. Terminal colour names stay as they are.
+pub fn adjust_lightness(c: Color, step: f64) -> Color {
+    let Some((r, g, b)) = rgb_of(c) else {
+        return c;
+    };
+    let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    let (h, sat) = if d == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let sat = d / (1.0 - (2.0 * l - 1.0).abs());
+        let h = if max == r {
+            ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        (h * 60.0, sat)
+    };
+    let l = (l + step).clamp(0.0, 1.0);
+    let c2 = (1.0 - (2.0 * l - 1.0).abs()) * sat;
+    let x = c2 * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c2 / 2.0;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c2, x, 0.0),
+        1 => (x, c2, 0.0),
+        2 => (0.0, c2, x),
+        3 => (0.0, x, c2),
+        4 => (x, 0.0, c2),
+        _ => (c2, 0.0, x),
+    };
+    let to = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color::Rgb(to(r), to(g), to(b))
+}
+
+/// WCAG contrast ratio of two colours (None for terminal colour names, whose look depends
+/// on the terminal).
+pub fn contrast_ratio(a: Color, b: Color) -> Option<f64> {
+    let lum = |c: Color| {
+        let (r, g, b) = rgb_of(c)?;
+        let ch = |v: f64| {
+            let v = v / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Some(0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b))
+    };
+    let (x, y) = (lum(a)?, lum(b)?);
+    let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+    Some((hi + 0.05) / (lo + 0.05))
+}
+
+/// Colour pairs that are hard to read: "Text on Selection: 2.1:1 (aim for 4.5:1)".
+pub fn contrast_warnings(t: &Theme) -> Vec<String> {
+    let pairs = [
+        (Slot::Text, Slot::Background, 4.5),
+        (Slot::Text, Slot::Surface, 4.5),
+        (Slot::Text, Slot::Selection, 4.5),
+        (Slot::Highlight, Slot::Dark, 4.5),
+        (Slot::Highlight, Slot::Mid, 3.0),
+        (Slot::OnAccent, Slot::Accent, 3.0), // button labels are bold
+        (Slot::Accent, Slot::Background, 3.0),
+        (Slot::Dim, Slot::Background, 3.0),
+        (Slot::Danger, Slot::Background, 3.0),
+        (Slot::Ok, Slot::Background, 3.0),
+    ];
+    pairs
+        .iter()
+        .filter_map(|(a, b, min)| {
+            let r = contrast_ratio(*a.get(t), *b.get(t))?;
+            (r < *min).then(|| {
+                format!(
+                    "{} on {}: {:.1}:1 (aim for {}:1 or more)",
+                    a.key(),
+                    b.key(),
+                    r,
+                    min
+                )
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +767,8 @@ mod tests {
     #[test]
     fn names_and_old_names() {
         assert_eq!(TRUE.len(), FALLBACK.len());
+        assert_eq!(by_name("terminal").name, "terminal");
+        assert!(is_builtin("no-color") && !is_builtin("mine"));
         assert_eq!(by_name("Cobalt").name, "cobalt");
         assert_eq!(by_name("Crimson").name, "entropy");
         assert_eq!(by_name("Ocean").name, "cobalt");
@@ -203,6 +781,85 @@ mod tests {
         assert_eq!(nearest(0xffffff), 231);
         let (r, g, b) = xterm(nearest(0xd41f2f));
         assert!(r > 150 && g < 60 && b < 80, "{r},{g},{b}");
+    }
+
+    #[test]
+    fn theme_files() {
+        assert_eq!(parse_color("#ff0000"), Some(Color::Rgb(255, 0, 0)));
+        assert_eq!(parse_color("#f00"), Some(Color::Rgb(255, 0, 0)));
+        assert_eq!(parse_color("Light_Blue"), Some(Color::LightBlue));
+        assert_eq!(parse_color("default"), Some(Color::Reset));
+        assert_eq!(parse_color("200"), Some(Color::Indexed(200)));
+        assert_eq!(parse_color("#12"), None);
+        let t = parse(
+            "sunset",
+            "# a comment\nbase = cobalt\naccent=#e0603a  # orange\nselection = black\n",
+        )
+        .unwrap();
+        assert_eq!(t.name, "sunset");
+        assert_eq!(t.accent, Color::Rgb(0xe0, 0x60, 0x3a));
+        assert_eq!(t.select_bg, Color::Black);
+        assert_eq!(t.dark, rgb(0x0a1a3b), "the rest comes from the base");
+        assert!(parse("x", "acent = #fff")
+            .unwrap_err()
+            .contains("unknown colour"));
+        assert!(parse("x", "accent = blurple")
+            .unwrap_err()
+            .contains("isn't a colour"));
+        // a written theme reads back the same
+        let back = parse("sunset", &serialize(&t)).unwrap();
+        for s in Slot::ALL {
+            assert_eq!(s.get(&back), s.get(&t), "{:?}", s);
+        }
+        assert!(valid_name("my-theme_2") && !valid_name("a b") && !valid_name(""));
+    }
+
+    #[test]
+    fn custom_themes_load_and_list() {
+        let dir = std::env::temp_dir().join(format!("pk-themes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.theme"), "accent = #00ff00\n").unwrap();
+        std::fs::write(dir.join("bad.theme"), "accent = nope\n").unwrap();
+        std::fs::write(dir.join("cobalt.theme"), "accent = #00ff00\n").unwrap();
+        let errors = load(&dir);
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+        assert!(all().iter().any(|t| t.name == "mine"));
+        assert_eq!(source("mine").accent, Color::Rgb(0, 255, 0));
+        let mut t = source("mine");
+        t.name = "mine-2";
+        save(&dir, &t).unwrap();
+        assert!(dir.join("mine-2.theme").exists());
+        assert_eq!(free_name("mine"), "mine-3");
+        delete(&dir, "mine-2").unwrap();
+        assert!(!all().iter().any(|t| t.name == "mine-2"));
+        load(Path::new("/nonexistent"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn contrast_and_lightness() {
+        let r = contrast_ratio(Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255)).unwrap();
+        assert!((r - 21.0).abs() < 0.01);
+        assert_eq!(contrast_ratio(Color::Red, Color::Black), None);
+        for t in TRUE {
+            assert!(
+                contrast_warnings(t).is_empty(),
+                "{}: {:?}",
+                t.name,
+                contrast_warnings(t)
+            );
+        }
+        assert!(contrast_warnings(&source("contrast")).is_empty());
+        let mut bad = TRUE[0];
+        bad.fg = rgb(0x222222);
+        assert!(contrast_warnings(&bad)[0].starts_with("text on background"));
+        let lighter = adjust_lightness(rgb(0x3b0a10), 0.1);
+        let Color::Rgb(r, _, _) = lighter else {
+            panic!()
+        };
+        assert!(r > 0x3b);
+        assert_eq!(adjust_lightness(Color::Red, 0.1), Color::Red);
+        assert_eq!(adjust_lightness(rgb(0x808080), 0.0), rgb(0x808080));
     }
 
     #[test]

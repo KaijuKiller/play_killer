@@ -54,12 +54,35 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::GameOpts | Screen::Mods | Screen::Saves | Screen::GameSaves => {
             draw_game_page(f, app, body)
         }
+        Screen::Themes => draw_themes(f, app, body),
     }
     draw_footer(f, app, footer);
 
     if app.modal.is_some() {
         app.modal_hits_from = app.hits.len();
         draw_modal(f, app, area);
+    }
+    if app.theme.name == "no-color" {
+        no_color_pass(f.buffer_mut(), &app.theme);
+    }
+}
+
+/// The `no-color` theme: turn its marker colours into plain text, bold and reverse video.
+fn no_color_pass(buf: &mut ratatui::buffer::Buffer, t: &Theme) {
+    for cell in buf.content.iter_mut() {
+        let mut m = cell.modifier;
+        if cell.bg != Color::Reset {
+            m |= Modifier::REVERSED;
+        }
+        if cell.fg == t.accent || cell.fg == t.bright || cell.fg == t.white || cell.fg == t.ok {
+            m |= Modifier::BOLD;
+        }
+        if cell.fg == t.line {
+            m |= Modifier::DIM;
+        }
+        cell.modifier = m;
+        cell.fg = Color::Reset;
+        cell.bg = Color::Reset;
     }
 }
 
@@ -395,6 +418,7 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or_default(),
         ),
         Screen::Saves => ("Saves".into(), "every game's saves and backups".into()),
+        Screen::Themes => ("Themes".into(), format!("current: {}", app.theme.name)),
         Screen::GameSaves => (
             "Saves".into(),
             app.detail_game()
@@ -705,6 +729,19 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             ("←→", "Adjust setting"),
             ("Esc", "Back"),
         ],
+        (None, Screen::Themes) if ten => vec![
+            ("(A)", "Select"),
+            ("◀▶", "Lighter/darker"),
+            ("(X)", "Delete"),
+            ("(B)", "Back"),
+        ],
+        (None, Screen::Themes) => vec![
+            ("↑↓", "Move"),
+            ("Enter", "Use/Edit"),
+            ("←→", "Lighter/darker"),
+            ("Del", "Delete theme"),
+            ("Esc", "Back"),
+        ],
         (None, Screen::Saves) if ten => vec![("(A)", "Select"), ("◀▶", "Change"), ("(B)", "Back")],
         (None, Screen::Saves) => vec![
             ("↑↓", "Move"),
@@ -762,6 +799,7 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
         (None, Screen::GameOpts) => "options",
         (None, Screen::Mods) => "mods",
         (None, Screen::Saves | Screen::GameSaves) => "saves",
+        (None, Screen::Themes) => "themes",
     };
     let mut spans = vec![Span::styled(
         format!("[{}] ", place),
@@ -2019,6 +2057,260 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
         Paragraph::new(Span::styled(help, Style::new().fg(t.dim))).wrap(Wrap { trim: true }),
         help_area,
     );
+}
+
+// ------------------------------------------------------------------ themes
+
+fn draw_themes(f: &mut Frame, app: &mut App, body: Rect) {
+    use crate::themecfg::ThemeRow;
+    let t = app.theme;
+    let ten = app.tenfoot();
+    let w = body.width.min(if ten { 140 } else { 124 });
+    let rect = Rect::new(body.x + (body.width - w) / 2, body.y, w, body.height);
+    let block = panel(&t, " Themes ".into());
+    let inner = block.inner(rect).inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    });
+    rw(f, block, rect);
+    let preview_w = if inner.width >= 96 { 42 } else { 0 };
+    let [list_col, _, preview_col] = Layout::horizontal([
+        Constraint::Min(40),
+        Constraint::Length(if preview_w > 0 { 2 } else { 0 }),
+        Constraint::Length(preview_w),
+    ])
+    .areas(inner);
+    let [list_area, help_area] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).areas(list_col);
+
+    let rows = app.theme_rows();
+    let src = crate::theme::source(t.name);
+    let rh: u16 = if ten { 2 } else { 1 };
+    let vis = (list_area.height / rh).max(1) as usize;
+    let sel = app.theme_sel.min(rows.len().saturating_sub(1));
+    let mut start = if sel >= vis { sel + 1 - vis } else { 0 };
+    if start > 0 && start == sel && matches!(rows.get(sel - 1), Some(ThemeRow::Section(_))) {
+        start -= 1;
+    }
+    let dim = Style::new().fg(t.dim);
+    let add = Style::new().fg(t.accent).add_modifier(BOLD);
+    let all = crate::theme::all();
+    for (k, row) in rows.iter().enumerate().skip(start).take(vis) {
+        let r = Rect::new(
+            list_area.x,
+            list_area.y + (k - start) as u16 * rh,
+            list_area.width,
+            rh,
+        );
+        if let ThemeRow::Section(name) = row {
+            let sr = Rect::new(r.x, r.y + rh - 1, r.width, 1);
+            section(
+                f,
+                sr,
+                &name.to_uppercase(),
+                "",
+                Style::new().bg(t.dark).fg(t.white),
+                &t,
+            );
+            continue;
+        }
+        let spans: Vec<Span<'static>> = match row {
+            ThemeRow::Section(_) => vec![],
+            ThemeRow::Info(s) => vec![Span::styled(
+                truncate(s, r.width as usize - 2),
+                dim.add_modifier(Modifier::ITALIC),
+            )],
+            ThemeRow::Pick(name) => {
+                let th = all.iter().find(|x| x.name == *name).copied().unwrap_or(t);
+                let current = *name == t.name;
+                let mut v = vec![
+                    Span::styled(if current { "● " } else { "○ " }, Style::new().fg(t.accent)),
+                    Span::styled("██", Style::new().fg(th.accent)),
+                    Span::styled("██", Style::new().fg(th.dark)),
+                    Span::styled("██ ", Style::new().fg(th.bg)),
+                    Span::styled(format!("{:<14}", name), Style::new().fg(t.white)),
+                ];
+                v.push(Span::styled(
+                    match *name {
+                        "terminal" => "your terminal's own colours",
+                        "contrast" => "high contrast",
+                        "no-color" => "no colours (as NO_COLOR)",
+                        n if crate::theme::is_builtin(n) => "built in",
+                        _ => "custom",
+                    },
+                    dim,
+                ));
+                v
+            }
+            ThemeRow::New => vec![
+                Span::styled("+ New theme", add),
+                Span::styled(format!("  an editable copy of {}", t.name), dim),
+            ],
+            ThemeRow::OpenFolder => vec![
+                Span::raw("Open themes folder"),
+                Span::styled(
+                    format!(
+                        "  {}",
+                        truncate_left(&app.themes_dir().display().to_string(), 40)
+                    ),
+                    dim,
+                ),
+            ],
+            ThemeRow::Reload => vec![
+                Span::raw("Read theme files again"),
+                Span::styled("  after editing them by hand", dim),
+            ],
+            ThemeRow::Color(slot) => {
+                let c = *slot.get(&src);
+                vec![
+                    Span::styled("████ ", Style::new().fg(*slot.get(&t))),
+                    Span::styled(format!("{:<11}", slot.key()), Style::new().fg(t.white)),
+                    Span::raw(format!("{:<9}", crate::theme::format_color(c))),
+                    Span::styled(format!(" {}", slot.about()), dim),
+                ]
+            }
+            ThemeRow::Rename => vec![Span::raw("Rename…")],
+            ThemeRow::Delete => vec![Span::styled(
+                "Delete this theme…",
+                Style::new().fg(t.danger),
+            )],
+        };
+        let is_sel = k == sel && app.modal.is_none() && row.selectable();
+        let style = if is_sel {
+            Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.fg)
+        };
+        let mut line = vec![Span::styled(
+            if is_sel { "▶ " } else { "  " },
+            Style::new().fg(t.accent),
+        )];
+        line.extend(spans);
+        rw(f, Paragraph::new(Line::from(line)).style(style), r);
+        if row.selectable() {
+            app.hits.push((r, Hit::ThemeRow(k)));
+        }
+    }
+    rw(
+        f,
+        Paragraph::new(Span::styled(
+            "Custom themes are .theme files in the themes folder; each line is a colour: #rrggbb, a terminal colour name (red, bright-blue, default) or 0–255. Missing colours come from \"base = <built-in theme>\".",
+            dim,
+        ))
+        .wrap(Wrap { trim: true }),
+        help_area,
+    );
+    if preview_w > 0 {
+        draw_theme_preview(f, &t, preview_col);
+    }
+}
+
+/// A small mock-up of the launcher in theme `t`.
+fn draw_theme_preview(f: &mut Frame, t: &Theme, area: Rect) {
+    fill(f, area, Style::new().bg(t.bg).fg(t.fg));
+    let mut y = area.y;
+    let line = |f: &mut Frame, y: u16, l: Line<'static>, style: Style| {
+        if y < area.bottom() {
+            rw(
+                f,
+                Paragraph::new(l).style(style),
+                Rect::new(area.x, y, area.width, 1),
+            );
+        }
+    };
+    line(
+        f,
+        y,
+        Line::from(vec![
+            Span::styled(" play_killer ", Style::new().fg(t.white).add_modifier(BOLD)),
+            Span::styled(" PREVIEW", Style::new().fg(t.dim)),
+        ]),
+        Style::new().bg(t.dark),
+    );
+    y += 2;
+    let tile_w = 18.min(area.width / 2);
+    for (i, name) in ["Selected", "Game"].iter().enumerate() {
+        let r = Rect::new(area.x + 1 + i as u16 * (tile_w + 1), y, tile_w, 5);
+        if r.right() > area.right() || r.bottom() > area.bottom() {
+            continue;
+        }
+        let border = if i == 0 { t.accent } else { t.border };
+        let b = Block::bordered()
+            .border_style(Style::new().fg(border))
+            .style(Style::new().bg(t.surface));
+        let inner = b.inner(r);
+        rw(f, b, r);
+        rw(
+            f,
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    name.to_string(),
+                    Style::new()
+                        .fg(if i == 0 { t.bright } else { t.fg })
+                        .add_modifier(BOLD),
+                )),
+                Line::from(Span::styled("Proton", Style::new().fg(t.dim))),
+            ]),
+            inner,
+        );
+    }
+    y += 6;
+    let rows: [(&str, bool); 3] = [
+        ("Library row", false),
+        ("Selected row", true),
+        ("Another row", false),
+    ];
+    for (text, s) in rows {
+        let style = if s {
+            Style::new().bg(t.select_bg).fg(t.fg).add_modifier(BOLD)
+        } else {
+            Style::new().fg(t.fg)
+        };
+        line(
+            f,
+            y,
+            Line::from(vec![
+                Span::styled(if s { "▶ " } else { "  " }, Style::new().fg(t.accent)),
+                Span::raw(text),
+            ]),
+            style,
+        );
+        y += 1;
+    }
+    y += 1;
+    if y + 3 <= area.bottom() {
+        button_block(
+            f,
+            Rect::new(area.x + 1, y, 14.min(area.width), 3),
+            "▶  PLAY",
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD),
+            false,
+            t,
+        );
+    }
+    y += 4;
+    for l in [
+        Line::from(Span::styled("Highlighted text", Style::new().fg(t.white))),
+        Line::from(Span::styled("A hint or label", Style::new().fg(t.dim))),
+        Line::from(Span::styled("Disabled / faint", Style::new().fg(t.line))),
+        Line::from(Span::styled(
+            "✖ Something went wrong",
+            Style::new().fg(t.danger),
+        )),
+        Line::from(Span::styled("● Running", Style::new().fg(t.ok))),
+    ] {
+        line(f, y, l, Style::new());
+        y += 1;
+    }
+    if y < area.bottom() {
+        let sr = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+        rw(
+            f,
+            Paragraph::new(Span::styled(" status bar ", Style::new().fg(t.white)))
+                .style(Style::new().bg(t.dark)),
+            sr,
+        );
+    }
 }
 
 // ------------------------------------------------------------------ add / edit form
@@ -3911,6 +4203,10 @@ fn opt_value(app: &App, row: OptRow) -> (String, String) {
                 }
             ),
         ),
+        OptRow::Themes => (
+            "Edit themes…".into(),
+            "make your own, check readability".into(),
+        ),
         OptRow::Runners => (
             "Installed Wine/Proton…".into(),
             format!("{} found · view / remove", app.runners.len()),
@@ -4115,6 +4411,10 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                         app.library.get(game_id).map(|g| g.name.clone()).unwrap_or_default(),
                         when
                     ),
+                ),
+                ConfirmKind::DeleteTheme(name) => (
+                    " Delete theme ".to_string(),
+                    format!("Delete the theme {} and its file? This can't be undone.", name),
                 ),
                 ConfirmKind::DeleteBackup { when, .. } => (
                     " Delete backup ".to_string(),
@@ -4920,8 +5220,22 @@ pub(crate) mod tests {
         let buf = term.backend().buffer().clone();
         let css = |c: Color, dflt: &str| match c {
             Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
-            Color::White => "#ffffff".into(),
-            Color::Black => "#000000".into(),
+            Color::Indexed(i) if i >= 16 => {
+                let (r, g, b) = crate::theme::xterm(i);
+                format!("#{r:02x}{g:02x}{b:02x}")
+            }
+            // a typical terminal palette (VS Code's), for the terminal theme
+            Color::Black | Color::Indexed(0) => "#000000".into(),
+            Color::Red | Color::Indexed(1) => "#cd3131".into(),
+            Color::Green | Color::Indexed(2) => "#0dbc79".into(),
+            Color::Yellow => "#e5e510".into(),
+            Color::Blue => "#2472c8".into(),
+            Color::Magenta => "#bc3fbc".into(),
+            Color::Cyan => "#11a8cd".into(),
+            Color::Gray => "#e5e5e5".into(),
+            Color::DarkGray | Color::Indexed(8) => "#666666".into(),
+            Color::LightRed | Color::Indexed(9) => "#f14c4c".into(),
+            Color::White | Color::Indexed(15) => "#ffffff".into(),
             _ => dflt.into(),
         };
         let esc = |s: &str| {
@@ -5246,10 +5560,35 @@ pub(crate) mod tests {
         app.modal = None;
         app.screen = Screen::Library;
         app.settings.collapsed.clear();
+        // the Themes screen, editing a custom theme
+        {
+            let dir = std::env::temp_dir().join(format!("pk-shot-themes-{}", std::process::id()));
+            let mut sunset = crate::theme::source("entropy");
+            sunset.name = "sunset";
+            sunset.accent = ratatui::style::Color::Rgb(0xe0, 0x60, 0x3a);
+            sunset.bright = ratatui::style::Color::Rgb(0xff, 0x9a, 0x6c);
+            sunset.dark = ratatui::style::Color::Rgb(0x3b, 0x18, 0x0a);
+            sunset.select_bg = sunset.dark;
+            sunset.mid = ratatui::style::Color::Rgb(0x8a, 0x38, 0x14);
+            sunset.border = sunset.mid;
+            crate::theme::save(&dir, &sunset).unwrap();
+            app.theme = crate::theme::by_name("sunset");
+            app.open_themes();
+            app.theme_sel = app
+                .theme_rows()
+                .iter()
+                .position(|r| *r == crate::themecfg::ThemeRow::Color(crate::theme::Slot::Accent))
+                .unwrap();
+            shot(&mut app, "themes-editor", 150, 40);
+            crate::theme::delete(&dir, "sunset").unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            app.theme = crate::theme::all()[0];
+            app.screen = Screen::Library;
+        }
         // every theme, same screen, smaller
         let mut grid = String::from("<div class=\"grid\">");
         for t in crate::theme::all() {
-            app.theme = *t;
+            app.theme = t;
             grid.push_str(&format!(
                 "<div><div class=\"label\">{}</div>{}</div>",
                 t.name,

@@ -4,6 +4,13 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **Your own themes.** Options › *Edit themes…* lists every theme, makes editable copies,
+  edits colours (type one, or ←/→ for lighter/darker) with a live preview, and warns about
+  hard-to-read colour pairs. Custom themes are `.theme` files in
+  `~/.config/play_killer/themes`, easy to write by hand and share.
+- New built-in themes: **terminal** (follows your terminal's colour scheme), **contrast**
+  (high contrast) and **no-color** (reverse video and bold only), which `NO_COLOR` selects.
+
 - **Install advice matches your distribution.** Fix suggestions (Wine, winetricks, Python,
   filelock, Flatpak, FUSE 2, Vulkan, 32-bit libraries) now give the command for Arch,
   SteamOS, Debian/Ubuntu/Mint/Raspberry Pi OS, Fedora, Fedora Atomic (rpm-ostree) and

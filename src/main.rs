@@ -28,6 +28,7 @@ mod saves;
 mod savescfg;
 mod sgdb;
 mod theme;
+mod themecfg;
 mod ui;
 mod vdev;
 
@@ -88,7 +89,14 @@ fn main() -> Result<()> {
     let paths = config::Paths::new()?;
     let (tx, rx) = mpsc::channel();
     theme::detect();
+    let theme_errors = theme::load(&paths.config.join("themes"));
     let mut app = App::new(paths, tx);
+    if theme::no_color_env() {
+        app.theme = theme::by_name("no-color");
+    }
+    if !theme_errors.is_empty() {
+        app.error("Some theme files couldn't be read", theme_errors.join("\n"));
+    }
     for a in &args {
         match a.as_str() {
             "--tenfoot" | "--10ft" => app.ui_mode = config::UiMode::TenFoot,
