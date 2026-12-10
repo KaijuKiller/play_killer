@@ -146,6 +146,12 @@ pub enum AppEvent {
         game_id: String,
         result: Result<String, String>,
     },
+    /// The mapper's stdin, to tell it when the in-game menu opens and closes.
+    MapperStdin(String, std::process::ChildStdin),
+    /// A controller input the mapper passed on for the in-game menu.
+    MenuPad(String, PadSignal),
+    /// A game's in-game menu overlay (running inside Gamescope) connected.
+    OverlayConnected(String, std::os::unix::net::UnixStream),
     LaunchFailed {
         game_id: String,
         error: String,
@@ -276,6 +282,8 @@ pub enum OptRow {
     Updates,
     Controller,
     Controls,
+    IngameMenu,
+    TenfootGamescope,
     Runners,
     DefaultRunner,
     Rescan,
@@ -803,6 +811,8 @@ pub struct Prepared {
     pub ws: Option<WsKill>,
     /// Proton program started directly (`runinprefix`), not through Proton's steam.exe helper.
     pub direct: bool,
+    /// Where the in-game menu's overlay helper connects (games run through Gamescope).
+    pub overlay: Option<PathBuf>,
 }
 
 /// How to stop every Wine process of a prefix (`wineserver -k`).
@@ -1098,6 +1108,12 @@ pub struct App {
     /// The launcher releases the controller while the in-game mapper owns it.
     pub controller_suspended: bool,
     pub mapper_game: Option<String>,
+    /// The running mapper's stdin (when the in-game menu is on).
+    pub mapper_stdin: Option<std::process::ChildStdin>,
+    /// Overlay helpers of games running through Gamescope, by game.
+    pub overlays: HashMap<String, std::os::unix::net::UnixStream>,
+    /// The in-game menu, while open.
+    pub guide_menu: Option<crate::ingame::Menu>,
     pub run_info: HashMap<String, RunInfo>,
     /// Scroll offset of the open message box.
     pub message_scroll: u16,
@@ -1215,6 +1231,9 @@ impl App {
             last_key: None,
             controller_restart: false,
             controller_suspended: false,
+            mapper_stdin: None,
+            overlays: HashMap::new(),
+            guide_menu: None,
             mapper_game: None,
             run_info: HashMap::new(),
             message_scroll: 0,
@@ -1509,6 +1528,8 @@ impl App {
             OptRow::Updates,
             OptRow::Controller,
             OptRow::Controls,
+            OptRow::IngameMenu,
+            OptRow::TenfootGamescope,
             OptRow::Runners,
             OptRow::DefaultRunner,
             OptRow::Rescan,
@@ -2490,6 +2511,8 @@ impl App {
             }
         };
         let program = PathBuf::from(prepared.cmd.get_program());
+        let overlay = prepared.overlay.clone();
+        let menu = overlay.is_some();
         let mut cmd = prepared.cmd;
         let init = prepared.init;
         let ws = prepared.ws.clone();
@@ -2539,7 +2562,13 @@ impl App {
                         .arg(&pf)
                         .arg(format!("{:04x}", vid))
                         .arg(format!("{:04x}", pid));
-                    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+                    // The in-game menu gets the Guide button from the mapper, which owns the pad.
+                    if menu {
+                        c.env("PLAY_KILLER_INGAME_MENU", "1").stdin(Stdio::piped());
+                    } else {
+                        c.stdin(Stdio::null());
+                    }
+                    c.stdout(Stdio::piped()).stderr(log);
                     mapper_cmd = Some(c);
                     self.controller_suspended = true;
                     self.mapper_game = Some(g.id.clone());
@@ -2582,6 +2611,9 @@ impl App {
         };
 
         self.running.insert(g.id.clone(), Instant::now());
+        if let Some(sock) = &overlay {
+            self.listen_overlay(&g.id, sock);
+        }
         if let Some(label) = tool {
             self.toast(format!("Starting {}…", label), false);
             self.tool_runs.insert(g.id.clone(), label);
@@ -2597,8 +2629,11 @@ impl App {
         thread::spawn(move || {
             let mut helper = None;
             if let Some(mut mc) = mapper_cmd {
-                match start_mapper(&mut mc) {
-                    Ok((child, msg)) => {
+                match start_mapper(&mut mc, menu.then(|| (id.clone(), tx.clone()))) {
+                    Ok((mut child, msg)) => {
+                        if let Some(stdin) = child.stdin.take() {
+                            let _ = tx.send(AppEvent::MapperStdin(id.clone(), stdin));
+                        }
                         let except = if virtual_pad {
                             format!("0x{:04x}/0x{:04x}", vid, pid)
                         } else {
@@ -2727,9 +2762,10 @@ impl App {
             })
         };
         let mut problems = problems;
+        let (tools, overlay) = self.launch_tools(g, installer);
         if !installer {
             let flatpak = native && crate::native::flatpak_id(exe, args).is_some();
-            problems.extend(g.tools.problems(flatpak));
+            problems.extend(tools.problems(flatpak));
         }
         if problems
             .iter()
@@ -2862,13 +2898,19 @@ impl App {
         for e in &game_env {
             cmd.env(&e.key, &e.value);
         }
-        if !installer && g.tools.any() {
-            cmd = g.tools.wrap(cmd);
+        if !installer && tools.any() {
+            cmd = tools.wrap(cmd);
+            if !g.tools.gamescope && tools.gamescope {
+                env_notes.push("Gamescope: on for games started from the 10-foot UI".into());
+            }
+            if overlay.is_some() {
+                env_notes.push("in-game menu: Guide button".into());
+            }
             env_notes.push(format!(
                 "started through {}",
                 crate::tools::Tool::ALL
                     .iter()
-                    .filter(|t| g.tools.on(**t))
+                    .filter(|t| tools.on(**t))
                     .map(|t| t.name())
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -2995,7 +3037,39 @@ impl App {
             init,
             ws: wineserver_for(g),
             direct,
+            overlay,
         })
+    }
+
+    /// The tools a launch really uses: the game's own, plus Gamescope when started from the
+    /// 10-foot UI (Options › Gamescope (10-foot UI); skipped if it isn't installed),
+    /// with the in-game menu's overlay helper inside Gamescope when that's switched on.
+    fn launch_tools(&self, g: &Game, installer: bool) -> (crate::tools::Tools, Option<PathBuf>) {
+        let mut tools = g.tools.clone();
+        if installer {
+            return (tools, None);
+        }
+        if self.tenfoot()
+            && self.settings.tenfoot_gamescope
+            && !tools.gamescope
+            && runners::which("gamescope").is_some()
+        {
+            tools.gamescope = true;
+        }
+        if !(tools.gamescope && self.settings.ingame_menu && cfg!(target_os = "linux")) {
+            return (tools, None);
+        }
+        let Ok(exe) = crate::shortcuts::self_exe() else {
+            return (tools, None);
+        };
+        let sock = crate::overlay::socket_path(&g.id);
+        tools.inside = vec![
+            exe.to_string_lossy().into_owned(),
+            "--overlay".into(),
+            sock.to_string_lossy().into_owned(),
+            "--".into(),
+        ];
+        (tools, Some(sock))
     }
 
     fn ensure_ia32(&mut self) {
@@ -3806,6 +3880,10 @@ impl App {
                 });
             }
             OptRow::Controller => self.settings.controller = !self.settings.controller,
+            OptRow::IngameMenu => self.settings.ingame_menu = !self.settings.ingame_menu,
+            OptRow::TenfootGamescope => {
+                self.settings.tenfoot_gamescope = !self.settings.tenfoot_gamescope
+            }
             OptRow::Controls => {
                 self.open_controls();
                 self.modal = None;
@@ -5186,6 +5264,21 @@ impl App {
                     self.toast(format!("Remapping off for this session: {}", e), true);
                 }
             },
+            AppEvent::MapperStdin(id, stdin) => {
+                if self.running.contains_key(&id) {
+                    self.mapper_stdin = Some(stdin);
+                }
+            }
+            AppEvent::MenuPad(id, sig) => {
+                if self.running.contains_key(&id) {
+                    self.guide_pad(sig.input, sig.repeat);
+                }
+            }
+            AppEvent::OverlayConnected(id, stream) => {
+                if self.running.contains_key(&id) {
+                    self.overlays.insert(id, stream);
+                }
+            }
             AppEvent::RunnerSizes(v) => self.runner_sizes.extend(v),
             AppEvent::RunnerRemoved { name, result } => {
                 self.removing_runner = None;
@@ -5222,6 +5315,7 @@ impl App {
                 self.run_info.remove(&game_id);
                 self.pgids.remove(&game_id);
                 self.busy.remove(&game_id);
+                self.game_ended(&game_id);
                 if installer {
                     self.installing = None;
                     self.installing_id = None;
@@ -5264,6 +5358,7 @@ impl App {
             AppEvent::GameExited { id, secs, code } => {
                 self.running.remove(&id);
                 self.pgids.remove(&id);
+                self.game_ended(&id);
                 let stopped = self.stopping.remove(&id);
                 if self.mapper_game.as_deref() == Some(id.as_str()) {
                     self.mapper_game = None;
@@ -5731,6 +5826,12 @@ impl App {
     pub fn on_pad(&mut self, sig: PadSignal) {
         if !sig.repeat {
             self.last_pad = Some((sig.input, Instant::now()));
+        }
+        // While a game is played the controller is the game's (Guide opens the in-game menu
+        // when that's switched on); the launcher's menus don't move behind it.
+        if self.playing().is_some() && self.capture.is_none() {
+            self.guide_pad(sig.input, sig.repeat);
+            return;
         }
         if let Some(cap) = self.capture {
             if cap.col >= KEY_SLOTS && !sig.repeat {
@@ -6495,7 +6596,12 @@ impl App {
 }
 
 /// Start the mapper helper and wait for its status line.
-fn start_mapper(cmd: &mut std::process::Command) -> Result<(std::process::Child, String), String> {
+/// Starts the mapper and waits for its status line. With `menu`, later lines (controller
+/// inputs for the in-game menu) are passed on as `AppEvent::MenuPad`.
+fn start_mapper(
+    cmd: &mut std::process::Command,
+    menu: Option<(String, Sender<AppEvent>)>,
+) -> Result<(std::process::Child, String), String> {
     use std::io::BufRead;
     let mut child = cmd
         .spawn()
@@ -6503,9 +6609,25 @@ fn start_mapper(cmd: &mut std::process::Command) -> Result<(std::process::Child,
     let stdout = child.stdout.take().ok_or("mapper has no stdout")?;
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
+        let mut r = std::io::BufReader::new(stdout);
         let mut line = String::new();
-        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = r.read_line(&mut line);
         let _ = tx.send(line);
+        let Some((id, events)) = menu else {
+            return;
+        };
+        for line in r.lines() {
+            let Ok(line) = line else { break };
+            if let Ok(m) = serde_json::from_str::<crate::mapperd::MenuInput>(line.trim()) {
+                let sig = PadSignal {
+                    input: m.input,
+                    repeat: m.repeat,
+                };
+                if events.send(AppEvent::MenuPad(id.clone(), sig)).is_err() {
+                    break;
+                }
+            }
+        }
     });
     let fail = |child: &mut std::process::Child, msg: String| {
         let _ = child.kill();
@@ -6927,16 +7049,16 @@ mod tests {
             r#"echo '{"ok":true,"message":"remapping test"}'; sleep 5"#,
         ])
         .stdout(Stdio::piped());
-        let (mut child, msg) = start_mapper(&mut ok).unwrap();
+        let (mut child, msg) = start_mapper(&mut ok, None).unwrap();
         assert_eq!(msg, "remapping test");
         child.kill().unwrap();
         let mut bad = std::process::Command::new("sh");
         bad.args(["-c", r#"echo '{"ok":false,"message":"no uinput"}'"#])
             .stdout(Stdio::piped());
-        assert_eq!(start_mapper(&mut bad).unwrap_err(), "no uinput");
+        assert_eq!(start_mapper(&mut bad, None).unwrap_err(), "no uinput");
         let mut junk = std::process::Command::new("true");
         junk.stdout(Stdio::piped());
-        assert!(start_mapper(&mut junk)
+        assert!(start_mapper(&mut junk, None)
             .unwrap_err()
             .contains("exited unexpectedly"));
     }
@@ -8130,5 +8252,126 @@ exit 0
             app.page_rows()[app.page_sel],
             PageRow::SaveGame("sv".into())
         );
+    }
+
+    #[test]
+    fn guide_button_menu() {
+        use crate::overlay::View;
+        use std::io::BufRead;
+        let mut app = test_app("guide");
+        for (id, name) in [("g", "Guide Game"), ("h", "Other")] {
+            app.library.games.push(Game {
+                id: id.into(),
+                name: name.into(),
+                ..Default::default()
+            });
+        }
+        let first = app.selected_game().map(|g| g.id.clone());
+        app.running.insert("g".into(), Instant::now());
+        let press = |app: &mut App, input| {
+            app.on_pad(PadSignal {
+                input,
+                repeat: false,
+            })
+        };
+        // Off by default: a game running means the launcher's menus ignore the controller.
+        assert!(!app.settings.ingame_menu);
+        for i in [
+            PadInput::DPadRight,
+            PadInput::A,
+            PadInput::Start,
+            PadInput::Guide,
+        ] {
+            press(&mut app, i);
+        }
+        assert!(app.modal.is_none() && app.guide_menu.is_none());
+        assert_eq!(app.selected_game().map(|g| g.id.clone()), first);
+
+        app.settings.ingame_menu = true;
+        // Without Gamescope (no overlay connected) Guide explains why nothing opens.
+        press(&mut app, PadInput::Guide);
+        assert!(app.guide_menu.is_none());
+        assert!(app.toast.as_ref().unwrap().0.contains("Gamescope"));
+
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        theirs
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        let mut overlay = std::io::BufReader::new(theirs);
+        let mut last = || {
+            let mut v = None;
+            let mut line = String::new();
+            while overlay.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+                v = Some(serde_json::from_str::<View>(line.trim()).unwrap());
+                line.clear();
+            }
+            v.expect("the overlay was sent a view")
+        };
+        app.on_event(AppEvent::OverlayConnected("g".into(), ours));
+        // Only Guide opens it.
+        press(&mut app, PadInput::Y);
+        assert!(app.guide_menu.is_none());
+        press(&mut app, PadInput::Guide);
+        let menu = last().menu.expect("menu shown");
+        assert_eq!(menu.title, "Guide Game");
+        assert!(menu.rows[0].selected);
+        assert_eq!(menu.rows.len(), crate::ingame::Item::ALL.len());
+        // Guide (or B) closes it again.
+        press(&mut app, PadInput::Guide);
+        assert!(app.guide_menu.is_none());
+        assert!(last().menu.is_none());
+        // Close game asks first.
+        press(&mut app, PadInput::Guide);
+        press(&mut app, PadInput::DPadUp);
+        let menu = last().menu.unwrap();
+        assert!(menu.rows[5].selected && menu.rows[5].danger);
+        press(&mut app, PadInput::A);
+        assert!(last().menu.unwrap().rows[5].label.contains("again"));
+        assert!(app.stopping.is_empty());
+        app.pgids.insert("g".into(), i32::MAX - 7);
+        // (a process group that doesn't exist, so nothing real is signalled)
+        press(&mut app, PadInput::A);
+        assert!(app.stopping.contains("g"));
+        assert!(app.guide_menu.is_none());
+        assert!(last().menu.is_none());
+        // The game ends: its overlay is forgotten.
+        app.on_event(AppEvent::GameExited {
+            id: "g".into(),
+            secs: 5,
+            code: Some(0),
+        });
+        assert!(app.overlays.is_empty());
+        // No game running: the controller drives the launcher again.
+        press(&mut app, PadInput::Guide);
+        assert!(app.guide_menu.is_none());
+    }
+
+    #[test]
+    fn overlay_inside_gamescope() {
+        let mut app = test_app("overlay-cmd");
+        let mut g = Game {
+            id: "o".into(),
+            name: "O".into(),
+            ..Default::default()
+        };
+        // Desktop UI: Gamescope only when the game asks for it.
+        let (tools, sock) = app.launch_tools(&g, false);
+        assert!(!tools.gamescope && sock.is_none());
+        g.tools.gamescope = true;
+        let (tools, sock) = app.launch_tools(&g, false);
+        assert!(tools.inside.is_empty() && sock.is_none(), "menu is off");
+        app.settings.ingame_menu = true;
+        let (tools, sock) = app.launch_tools(&g, false);
+        let sock = sock.unwrap();
+        let pre = tools.prefix(false);
+        let dash = pre.iter().position(|a| a == "--").unwrap();
+        assert_eq!(pre[dash + 2], "--overlay");
+        assert_eq!(pre[dash + 3], sock.to_string_lossy());
+        assert_eq!(pre.last().unwrap(), "--");
+        // Installers and prefix tools never get it.
+        let (tools, sock) = app.launch_tools(&g, true);
+        assert!(tools.inside.is_empty() && sock.is_none());
+        // Not saved with the game.
+        assert!(!serde_json::to_string(&tools).unwrap().contains("overlay"));
     }
 }

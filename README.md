@@ -24,6 +24,7 @@ It never connects to a game store: you add your own installers and executables.
 - **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (RetroArch, Dolphin, DuckStation, PCSX2, RPCS3, Cemu, Ryujinx, xemu and more) and other Flatpak apps and AppImages are listed to pick from. Each emulator game can be its own library entry, and a whole folder of games can be added at once (see below).
 - **Saves.** The **▣ Saves** button (top right, and on each game's page) lists every game's save folders and backs them up as `.zip` files: by hand, for all games at once, or automatically after each session. Restoring a backup first backs up what's there. Emulators' memory cards and save states are known; Wine/Proton games' save folders are found after you play (see below).
 - **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, **Saves**, the controller profile, the last log and **Uninstall**.
+- **In-game menu (off by default).** With Options › *In-game menu (Guide button)* on, the controller's Guide button opens a menu over a game running through Gamescope: resume, volume, mute, sound output, microphone and close the game (see [In-game menu](#in-game-menu-guide-button)).
 - **Proton options & Mods** per game: environment variables, DLL overrides, winecfg, runtimes through winetricks, extra launch options, running other programs in the game's prefix, and one-click switches for mod loaders (see below).
   Uninstall can also delete the prefix, but only for prefixes play_killer created. With SteamGridDB enabled there's also a **Customize Cover** button.
 - **⚙ Options** (the red gear button, top right):
@@ -36,6 +37,8 @@ It never connects to a game store: you add your own installers and executables.
   - **Proton downloads**: turning it on adds a **↓ Proton** button next to Options. From there you can download GE-Proton, Wine-GE or Kron4ek Wine builds straight from GitHub releases. Progress bars appear in the library grid panel.
   - **SteamGridDB covers**: turning it on adds **Customize Cover** to each game page (needs a free API key from steamgriddb.com → Preferences → API). You can browse covers and icons for a game and apply one. With the key set, games you add get a cover automatically: play_killer looks up the game's name and uses the top-rated cover, only when the name clearly matches (otherwise the game keeps the default art). **Covers for new games** turns this off, and **Fetch missing covers** looks up every game without one, for example a library added before you entered the key. Without a key nothing is looked up or downloaded.
   - Controller on/off, default runner, rescan runners
+  - **In-game menu (Guide button)**: off by default (see [In-game menu](#in-game-menu-guide-button))
+  - **Gamescope (10-foot UI)**: on by default; games started from the 10-foot UI run through Gamescope when it's installed
   - **Installed Wine/Proton…**: see and remove installed versions (see below)
   - **Controls & presets…**: an input mapping screen (see below)
 
@@ -220,6 +223,30 @@ The **Output preview** panel runs the profile live against your controller, so y
 - `/dev/uinput` access. The packages' udev rule grants it, and also loads the `uinput` module. For the portable build, run `./install.sh --udev`.
 - If the helper can't start, the game still launches with the real controller and play_killer tells you why.
 - Profiles are stored in `~/.config/play_killer/game_profiles/` (`default.json` plus one file per game).
+
+## In-game menu (Guide button)
+
+![The in-game menu over a game: resume, volume, mute, sound output, microphone and close game](docs/screenshots/ingame-menu.png)
+
+Switch on Options › **In-game menu (Guide button)** (it's off by default) and press the controller's **Guide** button (the Xbox / PS / home button) while a game runs. A menu opens over the game, even in full screen:
+- **Resume**: closes the menu (so do **B** and **Guide**).
+- **Volume** (←→ in steps of 5, up to 150%) and **Mute**.
+- **Sound output** and **Microphone**: ←→ switches the device; playing sound and recording move to it too.
+- **Close game**: press **A** twice. The game is stopped the same way as **Stop** on its page.
+
+Only the Guide button opens it; there are no other shortcuts and no button combinations.
+
+**It needs Gamescope.** The menu is drawn by a small helper started inside Gamescope (`play_killer --overlay`), as Gamescope's external overlay, which is what lets it sit above a full-screen game. So:
+- Games started from the **10-foot UI** run through Gamescope by default when it's installed (Options › **Gamescope (10-foot UI)**).
+- Games started from the **desktop UI** use Gamescope only if you switch it on for that game (Proton options › *Gamescope*).
+- Without Gamescope, pressing Guide shows a note saying so instead.
+
+Sound is changed with `pactl`, which works with PipeWire (through `pipewire-pulse`) and PulseAudio. It comes in `pulseaudio-utils` on Debian, Ubuntu and Fedora and in `libpulse` on Arch.
+
+Things to know:
+- While a game is running, the controller no longer moves play_killer's own menus behind it.
+- With [in-game remapping](#in-game-controller-remapping-options--controls--in-game) on, the game doesn't see the Guide button or anything pressed while the menu is open. Without remapping, the game also sees those presses, as it would with any overlay.
+- **Steam also uses Guide.** If you start play_killer games from Steam (or Steam runs in the background with Steam Input on for your controller), Steam's own overlay opens too. Turn one of them off, or start the game from play_killer.
 
 ## Controls & presets (Options › Controls › *Launcher menu*)
 

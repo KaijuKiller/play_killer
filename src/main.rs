@@ -8,6 +8,7 @@
 )]
 
 mod app;
+mod audio;
 mod config;
 mod controller;
 mod controls;
@@ -17,12 +18,14 @@ mod downloads;
 mod emu;
 mod gamecfg;
 mod images;
+mod ingame;
 mod library;
 mod mapper;
 mod mapperd;
 mod mods;
 mod native;
 mod osk;
+mod overlay;
 mod roms;
 mod runners;
 mod saves;
@@ -82,6 +85,10 @@ fn main() -> Result<()> {
     if args.first().map(|a| a == "--mapper").unwrap_or(false) {
         // Helper process started by the launcher while a remapped game runs.
         std::process::exit(mapperd::run(&args[1..]));
+    }
+    if args.first().map(|a| a == "--overlay").unwrap_or(false) {
+        // Helper started inside Gamescope: draws the in-game menu and runs the game.
+        std::process::exit(overlay::run(&args[1..]));
     }
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print!("{}", HELP);
@@ -183,6 +190,8 @@ fn cli_run(rest: &[String]) -> i32 {
     };
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(paths, tx);
+    // Started from a shortcut: Gamescope only when the game's own options ask for it.
+    app.ui_mode = config::UiMode::Desktop;
     let (id, name) = match shortcuts::find(&app.library.games, &query) {
         Ok(g) => (g.id.clone(), g.name.clone()),
         Err(e) => {
