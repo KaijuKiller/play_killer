@@ -367,7 +367,7 @@ An emulator's memory cards and save states hold all its games' saves, so all the
 
 Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller) switch between them. Everything here applies to that game only.
 
-![A game's Proton options: tools, environment variables and DLL overrides](docs/screenshots/gameopts.png)
+![A game's Proton options: performance & overlay, shortcuts, tools, environment variables and DLL overrides](docs/screenshots/gameopts.png)
 
 **Proton options** (called **Wine options** for games that use plain Wine, and **Linux options** for Linux programs) start with **Performance & overlay**, three switches for programs the game is started through (each must be installed; play_killer says how if it isn't):
 - **GameMode** (`gamemoderun`): asks the system for full CPU/GPU performance while you play.

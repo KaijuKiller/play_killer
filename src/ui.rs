@@ -5797,8 +5797,16 @@ pub(crate) mod tests {
             }];
         }
         shot(&mut app, "details-mods", 150, 40);
+        if let Some(g) = app.library.get_mut(&app.detail_id.clone()) {
+            g.tools.gamemode = true;
+            g.tools.mangohud = true;
+        }
         app.open_page(Screen::GameOpts);
-        app.page_sel = 6;
+        app.page_sel = app
+            .page_rows()
+            .iter()
+            .position(|r| *r == crate::gamecfg::PageRow::Tool(crate::tools::Tool::MangoHud))
+            .unwrap();
         shot(&mut app, "gameopts", 150, 40);
         app.open_page(Screen::Mods);
         app.page_loaders = vec!["dinput8".into(), "dxgi".into()];
