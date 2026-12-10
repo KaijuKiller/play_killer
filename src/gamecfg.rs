@@ -80,6 +80,8 @@ pub enum PageRow {
     /// Gamescope, MangoHud or GameMode on or off.
     Tool(crate::tools::Tool),
     GamescopeArgs,
+    /// Hide the game from the library's lists, or show it again.
+    Hide,
     /// Add (or remove) the game's entry in the desktop's applications menu.
     DesktopShortcut,
     /// Add the game to Steam as a non-Steam game.
@@ -478,6 +480,22 @@ impl App {
                 }
             }
             PageRow::Tool(t) => self.toggle_tool(&id, t),
+            PageRow::Hide => {
+                let hidden = !g.hidden;
+                if let Some(gm) = self.library.get_mut(&id) {
+                    gm.hidden = hidden;
+                }
+                self.save_library();
+                self.fix_shelf();
+                self.toast(
+                    if hidden {
+                        format!("{} is hidden: it's listed under Hidden only", g.name)
+                    } else {
+                        format!("{} is back in the library", g.name)
+                    },
+                    false,
+                );
+            }
             PageRow::DesktopShortcut => {
                 let file = crate::shortcuts::desktop_file(&g);
                 if file.exists() {
@@ -1461,8 +1479,12 @@ fn tool_rows(g: &Game, v: &mut Vec<PageRow>) {
     if g.tools.gamescope {
         v.push(PageRow::GamescopeArgs);
     }
-    v.push(PageRow::Section("Shortcuts"));
-    v.extend([PageRow::DesktopShortcut, PageRow::SteamShortcut]);
+    v.push(PageRow::Section("Library & shortcuts"));
+    v.extend([
+        PageRow::Hide,
+        PageRow::DesktopShortcut,
+        PageRow::SteamShortcut,
+    ]);
 }
 
 #[cfg(test)]

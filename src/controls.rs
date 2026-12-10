@@ -766,8 +766,7 @@ mod tests {
     #[test]
     fn presets_roundtrip() {
         let root = std::env::temp_dir().join(format!("pk-ctl-{}", std::process::id()));
-        std::env::set_var("PLAY_KILLER_HOME", &root);
-        let paths = Paths::new().unwrap();
+        let paths = Paths::at(&root).unwrap();
         let mut c = Controls::default();
         c.set_pad(Bind::Play, 0, Some(PadInput::Paddle1));
         c.tuning.touch_split = true;

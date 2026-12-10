@@ -50,6 +50,9 @@ pub struct Game {
     /// For an emulator: the game file (disc image, ROM…) it starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rom: Option<PathBuf>,
+    /// Left out of the library's lists (shown under "Hidden" only).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// Gamescope, MangoHud and GameMode for this game.
     #[serde(skip_serializing_if = "is_default")]
     pub tools: crate::tools::Tools,

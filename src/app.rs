@@ -108,6 +108,9 @@ fn library_mtime(paths: &Paths) -> Option<std::time::SystemTime> {
     fs::metadata(paths.library_file()).ok()?.modified().ok()
 }
 
+/// How many games the "Recently played" shelf shows.
+pub const RECENT_GAMES: usize = 12;
+
 /// Results from background threads.
 pub enum AppEvent {
     ReleasesFetched(usize, Result<Vec<Asset>, String>),
@@ -186,24 +189,32 @@ pub enum AppEvent {
 pub enum Shelf {
     #[default]
     All,
+    /// Games played before, most recent first.
+    Recent,
     Cat(String),
     Uncategorized,
+    /// Games the user hid.
+    Hidden,
 }
 
 impl Shelf {
     pub fn label(&self) -> String {
         match self {
             Shelf::All => "All games".into(),
+            Shelf::Recent => "Recently played".into(),
             Shelf::Cat(c) => c.clone(),
             Shelf::Uncategorized => "Uncategorized".into(),
+            Shelf::Hidden => "Hidden".into(),
         }
     }
     /// Key used for the side menu's collapsed list.
     pub fn key(&self) -> String {
         match self {
             Shelf::All => "\u{1}all".into(),
+            Shelf::Recent => "\u{1}recent".into(),
             Shelf::Cat(c) => c.to_lowercase(),
             Shelf::Uncategorized => "\u{1}uncategorized".into(),
+            Shelf::Hidden => "\u{1}hidden".into(),
         }
     }
 }
@@ -246,6 +257,7 @@ pub enum Screen {
 pub enum OptRow {
     UiMode,
     Display,
+    Sort,
     Sidebar,
     Categories,
     Theme,
@@ -1242,29 +1254,60 @@ impl App {
     /// Library indexes on a shelf that match the search text.
     pub fn shelf_games(&self, shelf: &Shelf) -> Vec<usize> {
         let f = self.filter.to_lowercase();
-        self.library
+        let mut v: Vec<usize> = self
+            .library
             .games
             .iter()
             .enumerate()
+            .filter(|(_, g)| g.hidden == (*shelf == Shelf::Hidden))
             .filter(|(_, g)| match shelf {
-                Shelf::All => true,
+                Shelf::All | Shelf::Hidden => true,
+                Shelf::Recent => g.last_played.is_some(),
                 Shelf::Cat(c) => g.categories.iter().any(|x| x.eq_ignore_ascii_case(c)),
                 Shelf::Uncategorized => g.categories.is_empty(),
             })
             .filter(|(_, g)| f.is_empty() || g.name.to_lowercase().contains(&f))
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        let sort = if *shelf == Shelf::Recent {
+            crate::config::SortOrder::LastPlayed
+        } else {
+            self.settings.sort
+        };
+        let games = &self.library.games;
+        // The library is kept in name order, so a stable sort keeps names in order on ties.
+        match sort {
+            crate::config::SortOrder::Name => {}
+            crate::config::SortOrder::LastPlayed => {
+                v.sort_by_key(|&i| std::cmp::Reverse(games[i].last_played.unwrap_or(0)))
+            }
+            crate::config::SortOrder::Playtime => {
+                v.sort_by_key(|&i| std::cmp::Reverse(games[i].playtime_secs))
+            }
+            crate::config::SortOrder::Added => {
+                v.sort_by_key(|&i| std::cmp::Reverse(games[i].added))
+            }
+        }
+        if *shelf == Shelf::Recent {
+            v.truncate(RECENT_GAMES);
+        }
+        v
     }
 
     /// Shelves in display order: all games, each category, then uncategorized games (only
     /// when there are categories and some games have none).
     pub fn shelves(&self) -> Vec<Shelf> {
+        let shown = || self.library.games.iter().filter(|g| !g.hidden);
         let mut v = vec![Shelf::All];
+        if shown().any(|g| g.last_played.is_some()) {
+            v.push(Shelf::Recent);
+        }
         v.extend(self.library.categories.iter().cloned().map(Shelf::Cat));
-        if !self.library.categories.is_empty()
-            && self.library.games.iter().any(|g| g.categories.is_empty())
-        {
+        if !self.library.categories.is_empty() && shown().any(|g| g.categories.is_empty()) {
             v.push(Shelf::Uncategorized);
+        }
+        if self.library.games.iter().any(|g| g.hidden) {
+            v.push(Shelf::Hidden);
         }
         v
     }
@@ -1282,10 +1325,11 @@ impl App {
     /// categories (a game with several categories appears under each).
     pub fn side_rows(&self) -> Vec<SideRow> {
         let mut rows = Vec::new();
-        let has_cats = self.shelves().len() > 1;
+        let has_cats = !self.library.categories.is_empty();
         for shelf in self.shelves() {
             let games = self.shelf_games(&shelf);
-            let collapsible = !(has_cats && shelf == Shelf::All);
+            // Hidden games stay out of the menu; the Hidden row shows them in the grid.
+            let collapsible = !(has_cats && shelf == Shelf::All) && shelf != Shelf::Hidden;
             rows.push(SideRow::Header {
                 shelf: shelf.clone(),
                 count: games.len(),
@@ -1437,6 +1481,7 @@ impl App {
         let mut v = vec![
             OptRow::UiMode,
             OptRow::Display,
+            OptRow::Sort,
             OptRow::Sidebar,
             OptRow::Categories,
             OptRow::Theme,
@@ -3660,6 +3705,13 @@ impl App {
                 self.ui_mode = self.settings.default_ui_mode;
             }
             OptRow::Display => self.settings.display_style = self.settings.display_style.toggle(),
+            OptRow::Sort => {
+                let keep = self.selected_game().map(|g| g.id.clone());
+                self.settings.sort = self.settings.sort.step(fwd);
+                if let Some(id) = keep {
+                    self.select_game_id(&id);
+                }
+            }
             OptRow::Sidebar => {
                 self.settings.sidebar = !self.settings.sidebar;
                 self.side_focus = false;
@@ -6453,9 +6505,8 @@ mod tests {
     fn test_app(tag: &str) -> App {
         let _env = env_lock();
         let root = std::env::temp_dir().join(format!("pk-app-{}-{}", tag, std::process::id()));
-        std::env::set_var("PLAY_KILLER_HOME", &root);
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut app = App::new(Paths::new().unwrap(), tx);
+        let mut app = App::new(Paths::at(&root).unwrap(), tx);
         app.controls = Controls::default();
         app
     }
@@ -6541,11 +6592,59 @@ mod tests {
     }
 
     #[test]
+    fn sorting_recent_and_hidden_games() {
+        use crate::config::SortOrder;
+        let mut app = test_app("sort");
+        app.library.games.clear();
+        let g = |id: &str, played: Option<u64>, secs: u64, added: u64| Game {
+            id: id.into(),
+            name: id.into(),
+            last_played: played,
+            playtime_secs: secs,
+            added,
+            ..Default::default()
+        };
+        app.library.games = vec![
+            g("a", Some(10), 5, 3),
+            g("b", None, 0, 2),
+            g("c", Some(30), 1, 1),
+            g("d", Some(20), 9, 4),
+        ];
+        let ids = |app: &App, s: &Shelf| -> Vec<String> {
+            app.shelf_games(s)
+                .into_iter()
+                .map(|i| app.library.games[i].id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&app, &Shelf::All), ["a", "b", "c", "d"]);
+        assert_eq!(app.shelves(), [Shelf::All, Shelf::Recent]);
+        assert_eq!(ids(&app, &Shelf::Recent), ["c", "d", "a"]);
+        app.settings.sort = SortOrder::Playtime;
+        assert_eq!(ids(&app, &Shelf::All), ["d", "a", "c", "b"]);
+        app.settings.sort = SortOrder::Added;
+        assert_eq!(ids(&app, &Shelf::All), ["d", "a", "b", "c"]);
+        assert_eq!(SortOrder::Added.step(true), SortOrder::Name);
+        // Hidden: out of every list but its own.
+        app.library.games[2].hidden = true;
+        assert_eq!(ids(&app, &Shelf::All), ["d", "a", "b"]);
+        assert_eq!(ids(&app, &Shelf::Recent), ["d", "a"]);
+        assert_eq!(ids(&app, &Shelf::Hidden), ["c"]);
+        assert_eq!(app.shelves(), [Shelf::All, Shelf::Recent, Shelf::Hidden]);
+        // Without categories, "All games" still lists its games in the side menu.
+        assert!(matches!(
+            app.side_rows()[1],
+            SideRow::Game {
+                shelf: Shelf::All,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn automatic_covers() {
         let _env = env_lock();
         let root = std::env::temp_dir().join(format!("pk-app-covers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        std::env::set_var("PLAY_KILLER_HOME", &root);
         std::env::set_var("PK_SGDB_TEST_URL", fake_sgdb());
         // The fake server is local: don't send requests through a proxy.
         let proxies: Vec<(&str, Option<std::ffi::OsString>)> = [
@@ -6563,7 +6662,7 @@ mod tests {
             std::env::remove_var(k);
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut app = App::new(Paths::new().unwrap(), tx);
+        let mut app = App::new(Paths::at(&root).unwrap(), tx);
         let add = |app: &mut App, name: &str| {
             let g = Game {
                 id: library::new_id(),

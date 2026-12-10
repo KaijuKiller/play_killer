@@ -4,6 +4,9 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **Sorting, Recently played and hidden games.** Sort by name, last played, most played or
+  recently added (Options); a *Recently played* list; *Hide from library* on a game's
+  options page, with a *Hidden* list to find those games again.
 - **Safer library.** The library file records its format version, the last 10 versions of
   it are kept in `~/.config/play_killer/backups`, a damaged file is set aside and the newest
   backup loaded (instead of starting empty), and a library from a newer play_killer is never

@@ -26,6 +26,39 @@ impl UiMode {
     }
 }
 
+/// The order games are listed in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    #[default]
+    Name,
+    LastPlayed,
+    Playtime,
+    Added,
+}
+
+impl SortOrder {
+    pub const ALL: [SortOrder; 4] = [
+        SortOrder::Name,
+        SortOrder::LastPlayed,
+        SortOrder::Playtime,
+        SortOrder::Added,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            SortOrder::Name => "Name",
+            SortOrder::LastPlayed => "Last played",
+            SortOrder::Playtime => "Most played",
+            SortOrder::Added => "Recently added",
+        }
+    }
+    pub fn step(self, fwd: bool) -> SortOrder {
+        let i = SortOrder::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        let n = SortOrder::ALL.len();
+        SortOrder::ALL[if fwd { (i + 1) % n } else { (i + n - 1) % n }]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayStyle {
     Icons,
@@ -82,6 +115,7 @@ impl ImageMode {
 pub struct Settings {
     pub default_ui_mode: UiMode,
     pub display_style: DisplayStyle,
+    pub sort: SortOrder,
     pub theme: String,
     pub image_mode: ImageMode,
     pub proton_downloads: bool,
@@ -111,6 +145,7 @@ impl Default for Settings {
         Settings {
             default_ui_mode: UiMode::Desktop,
             display_style: DisplayStyle::Icons,
+            sort: SortOrder::Name,
             theme: "entropy".into(),
             image_mode: ImageMode::Auto,
             proton_downloads: false,
@@ -167,16 +202,13 @@ impl Paths {
             .ok()
             .and_then(|e| e.parent().map(|d| d.join("play_killer_data")))
             .filter(|d| d.is_dir());
-        let p = if let Some(root) = std::env::var_os("PLAY_KILLER_HOME")
+        if let Some(root) = std::env::var_os("PLAY_KILLER_HOME")
             .map(PathBuf::from)
             .or(portable)
         {
-            Paths {
-                config: root.join("config"),
-                data: root.join("data"),
-                cache: root.join("cache"),
-            }
-        } else {
+            return Paths::at(&root);
+        }
+        let p = {
             let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
             Paths {
                 config: dirs::config_dir()
@@ -190,19 +222,35 @@ impl Paths {
                     .join("play_killer"),
             }
         };
+        p.create()?;
+        Ok(p)
+    }
+
+    fn create(&self) -> Result<()> {
         for d in [
-            p.config.clone(),
-            p.runners_proton(),
-            p.runners_wine(),
-            p.prefixes(),
-            p.covers(),
-            p.icons(),
-            p.logs(),
-            p.downloads(),
-            p.thumbs(),
+            self.config.clone(),
+            self.runners_proton(),
+            self.runners_wine(),
+            self.prefixes(),
+            self.covers(),
+            self.icons(),
+            self.logs(),
+            self.downloads(),
+            self.thumbs(),
         ] {
             fs::create_dir_all(d)?;
         }
+        Ok(())
+    }
+
+    /// Everything under one folder (`PLAY_KILLER_HOME`, portable mode, tests).
+    pub fn at(root: &std::path::Path) -> Result<Paths> {
+        let p = Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+            cache: root.join("cache"),
+        };
+        p.create()?;
         Ok(p)
     }
 

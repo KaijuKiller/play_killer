@@ -1773,6 +1773,19 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
                     ),
                 ]
             }
+            PageRow::Hide => {
+                if g.hidden {
+                    vec![
+                        Span::raw("Show in library"),
+                        Span::styled("  it's hidden: listed under Hidden only", dim),
+                    ]
+                } else {
+                    vec![
+                        Span::raw("Hide from library"),
+                        Span::styled("  keep it, but out of the lists (Hidden shows it)", dim),
+                    ]
+                }
+            }
             PageRow::DesktopShortcut => {
                 if crate::shortcuts::desktop_file(&g).exists() {
                     vec![
@@ -4183,6 +4196,10 @@ fn opt_value(app: &App, row: OptRow) -> (String, String) {
             "Default UI".into(),
             app.settings.default_ui_mode.label().into(),
         ),
+        OptRow::Sort => (
+            "Sort games by".into(),
+            format!("{} (←→)", app.settings.sort.label()),
+        ),
         OptRow::Display => (
             "Library display".into(),
             app.settings.display_style.label().into(),
@@ -5217,9 +5234,8 @@ pub(crate) mod tests {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
         let root = std::env::temp_dir().join(format!("pk-ui-{}", std::process::id()));
-        std::env::set_var("PLAY_KILLER_HOME", &root);
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut app = App::new(crate::config::Paths::new().unwrap(), tx);
+        let mut app = App::new(crate::config::Paths::at(&root).unwrap(), tx);
         app.images = crate::images::Images::new(crate::config::ImageMode::Ascii, root.clone());
         app.controls = crate::controls::Controls::default();
         app.open_controls();
@@ -5341,9 +5357,8 @@ pub(crate) mod tests {
     pub(crate) fn demo_app(tag: &str) -> App {
         let root = std::env::temp_dir().join(format!("pk-shot-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::env::set_var("PLAY_KILLER_HOME", &root);
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut app = App::new(crate::config::Paths::new().unwrap(), tx);
+        let mut app = App::new(crate::config::Paths::at(&root).unwrap(), tx);
         app.images = crate::images::Images::new(crate::config::ImageMode::Ascii, root.clone());
         app.controls = crate::controls::Controls::default();
         let games: [(&str, &[&str]); 9] = [

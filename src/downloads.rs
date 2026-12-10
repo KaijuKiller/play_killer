@@ -379,8 +379,7 @@ mod tests {
     #[ignore]
     fn download_and_extract() {
         let root = std::env::temp_dir().join(format!("pk-dl-test-{}", std::process::id()));
-        std::env::set_var("PLAY_KILLER_HOME", &root);
-        let paths = Paths::new().unwrap();
+        let paths = Paths::at(&root).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let asset = Asset {
             tag: "10.0".into(),
