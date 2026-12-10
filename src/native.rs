@@ -30,6 +30,8 @@ pub struct Emulator {
     pub exts: &'static [&'static str],
     /// Category its games are filed under when a folder of them is added.
     pub category: &'static str,
+    /// An argument a game needs before it can start, and what to tell the user without it.
+    pub needs_arg: Option<(&'static str, &'static str)>,
 }
 
 pub const EMULATORS: &[Emulator] = &[
@@ -45,6 +47,7 @@ pub const EMULATORS: &[Emulator] = &[
             "iso", "gcm", "gcz", "rvz", "wbfs", "wia", "ciso", "tgc", "dol", "elf", "wad",
         ],
         category: "GameCube & Wii",
+        needs_arg: None,
     },
     Emulator {
         key: "duckstation",
@@ -58,6 +61,7 @@ pub const EMULATORS: &[Emulator] = &[
             "cue", "chd", "m3u", "pbp", "iso", "img", "ecm", "mds", "bin", "exe", "psexe",
         ],
         category: "PlayStation",
+        needs_arg: None,
     },
     Emulator {
         key: "ppsspp",
@@ -69,6 +73,7 @@ pub const EMULATORS: &[Emulator] = &[
         rom_args: &["--fullscreen"],
         exts: &["iso", "cso", "chd", "pbp", "elf", "prx"],
         category: "PSP",
+        needs_arg: None,
     },
     Emulator {
         key: "flycast",
@@ -80,6 +85,7 @@ pub const EMULATORS: &[Emulator] = &[
         rom_args: &[],
         exts: &["cdi", "gdi", "chd", "cue", "m3u", "zip", "7z", "lst"],
         category: "Dreamcast",
+        needs_arg: None,
     },
     Emulator {
         key: "pcsx2",
@@ -93,6 +99,122 @@ pub const EMULATORS: &[Emulator] = &[
             "iso", "chd", "cso", "zso", "gz", "cue", "m3u", "elf", "mdf", "bin",
         ],
         category: "PlayStation 2",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "rpcs3",
+        name: "RPCS3",
+        systems: "PlayStation 3",
+        flatpak: "net.rpcs3.RPCS3",
+        bins: &["rpcs3"],
+        appimage: "rpcs3",
+        rom_args: &["--no-gui"],
+        exts: &["iso", "bin", "self", "elf"],
+        category: "PlayStation 3",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "cemu",
+        name: "Cemu",
+        systems: "Wii U",
+        flatpak: "info.cemu.Cemu",
+        bins: &["cemu", "Cemu"],
+        appimage: "cemu",
+        rom_args: &["-f", "-g"],
+        exts: &["wua", "wud", "wux", "rpx", "elf"],
+        category: "Wii U",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "ryujinx",
+        name: "Ryujinx",
+        systems: "Switch",
+        flatpak: "io.github.ryubing.Ryujinx",
+        bins: &["ryujinx", "Ryujinx"],
+        appimage: "ryujinx",
+        rom_args: &["--fullscreen"],
+        exts: &["nsp", "xci", "nca", "nro", "nso"],
+        category: "Switch",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "xemu",
+        name: "xemu",
+        systems: "Xbox",
+        flatpak: "app.xemu.xemu",
+        bins: &["xemu"],
+        appimage: "xemu",
+        rom_args: &["-full-screen", "-dvd_path"],
+        exts: &["iso", "xiso"],
+        category: "Xbox",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "azahar",
+        name: "Azahar",
+        systems: "Nintendo 3DS",
+        flatpak: "org.azahar_emu.Azahar",
+        bins: &["azahar", "azahar-qt"],
+        appimage: "azahar",
+        rom_args: &[],
+        exts: &["3ds", "3dsx", "cci", "cxi", "app", "elf", "axf"],
+        category: "Nintendo 3DS",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "melonds",
+        name: "melonDS",
+        systems: "Nintendo DS",
+        flatpak: "net.kuribo64.melonDS",
+        bins: &["melonDS", "melonds"],
+        appimage: "melonds",
+        rom_args: &["-f"],
+        exts: &["nds", "dsi", "srl", "zip", "7z"],
+        category: "Nintendo DS",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "mgba",
+        name: "mGBA",
+        systems: "Game Boy, Game Boy Color, Game Boy Advance",
+        flatpak: "io.mgba.mGBA",
+        bins: &["mgba-qt", "mgba"],
+        appimage: "mgba",
+        rom_args: &["-f"],
+        exts: &["gba", "gbc", "gb", "sgb", "zip", "7z"],
+        category: "Game Boy",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "dosbox-staging",
+        name: "DOSBox Staging",
+        systems: "DOS",
+        flatpak: "io.github.dosbox-staging",
+        bins: &["dosbox"],
+        appimage: "dosbox",
+        rom_args: &["-fullscreen"],
+        exts: &["exe", "com", "bat"],
+        category: "DOS",
+        needs_arg: None,
+    },
+    Emulator {
+        key: "retroarch",
+        name: "RetroArch",
+        systems: "Many systems, through cores",
+        flatpak: "org.libretro.RetroArch",
+        bins: &["retroarch"],
+        appimage: "retroarch",
+        rom_args: &["-f"],
+        exts: &[
+            "nes", "fds", "sfc", "smc", "gb", "gbc", "gba", "md", "gen", "smd", "sms", "gg",
+            "32x", "pce", "n64", "z64", "v64", "nds", "a26", "a78", "lnx", "ws", "wsc", "ngp",
+            "ngc", "vb", "zip", "7z", "chd", "cue", "iso", "m3u",
+        ],
+        category: "Retro",
+        needs_arg: Some((
+            "-L",
+            "RetroArch needs to know which core runs this game. Press E on the game and add -L and the core's name to its arguments, for example -L snes9x or -L mupen64plus_next.",
+        )),
     },
 ];
 
@@ -353,10 +475,23 @@ pub fn game_args(exe: &Path, args: &str, rom: Option<&Path>) -> Vec<String> {
     a
 }
 
-/// What would stop a game file from opening.
-pub fn rom_problems(rom: &Path) -> Vec<Problem> {
+/// What would stop a game file from opening with the program `exe` and arguments `args`.
+pub fn rom_problems(exe: &Path, args: &str, rom: &Path) -> Vec<Problem> {
     if rom.is_file() {
-        return vec![];
+        let needs = which_emulator(exe, args).and_then(|e| Some((e.name, e.needs_arg?)));
+        return match needs {
+            Some((name, (arg, help)))
+                if !library::split_args(args)
+                    .iter()
+                    .any(|a| a == arg || a.starts_with(&format!("{arg}="))) =>
+            {
+                vec![Problem::err(
+                    format!("{name} isn't told how to run this game"),
+                    help,
+                )]
+            }
+            _ => vec![],
+        };
     }
     vec![Problem::err(
         format!("The game file doesn't exist: {}", rom.display()),
@@ -603,8 +738,51 @@ mod tests {
             Some("flycast")
         );
         assert!(which_emulator(Path::new("/usr/bin/vim"), "").is_none());
+        for (exe, args, key) in [
+            ("flatpak", "run org.libretro.RetroArch", "retroarch"),
+            ("/usr/bin/rpcs3", "", "rpcs3"),
+            ("/a/Cemu-2.6-x86_64.AppImage", "", "cemu"),
+            ("flatpak", "run io.github.ryubing.Ryujinx", "ryujinx"),
+            ("/usr/bin/xemu", "", "xemu"),
+            ("flatpak", "run org.azahar_emu.Azahar", "azahar"),
+            ("/usr/bin/melonDS", "", "melonds"),
+            ("/usr/bin/mgba-qt", "", "mgba"),
+            ("flatpak", "run io.github.dosbox-staging", "dosbox-staging"),
+        ] {
+            assert_eq!(
+                which_emulator(Path::new(exe), args).map(|e| e.key),
+                Some(key),
+                "{exe} {args}"
+            );
+        }
+        // Keys, Flatpak ids and AppImage names don't collide.
+        for (i, a) in EMULATORS.iter().enumerate() {
+            for b in &EMULATORS[i + 1..] {
+                assert_ne!(a.key, b.key);
+                assert_ne!(a.flatpak, b.flatpak);
+                assert!(!a.appimage.contains(b.appimage) && !b.appimage.contains(a.appimage));
+            }
+        }
         assert_eq!(appimage_name("Some_App-1.2.3-x86_64.AppImage"), "Some App");
         assert_eq!(appimage_name("tool.AppImage"), "tool");
+    }
+
+    #[test]
+    fn retroarch_needs_a_core() {
+        let rom = std::env::temp_dir().join(format!("pk-ra-{}.sfc", std::process::id()));
+        fs::write(&rom, "x").unwrap();
+        let fp = Path::new("flatpak");
+        let p = rom_problems(fp, "run org.libretro.RetroArch", &rom);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].fix.contains("-L"));
+        assert!(rom_problems(fp, "run org.libretro.RetroArch -L snes9x", &rom).is_empty());
+        assert!(rom_problems(fp, "run org.libretro.RetroArch --libretro=snes9x", &rom).len() == 1);
+        assert!(rom_problems(fp, "run org.DolphinEmu.dolphin-emu", &rom).is_empty());
+        assert_eq!(
+            game_args(Path::new("/usr/bin/retroarch"), "-L snes9x", Some(&rom))[..3],
+            ["-L", "snes9x", "-f"]
+        );
+        fs::remove_file(&rom).unwrap();
     }
 
     #[test]
@@ -636,7 +814,7 @@ mod tests {
             ["/games/ps1/Spyro (USA).cue"]
         );
         assert_eq!(game_args(Path::new("/usr/bin/vim"), "-R", None), ["-R"]);
-        assert!(!rom_problems(rom).is_empty());
+        assert!(!rom_problems(Path::new("/bin/true"), "", rom).is_empty());
     }
 
     #[test]

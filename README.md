@@ -19,7 +19,7 @@ It never connects to a game store: you add your own installers and executables.
   Terminals that can't show images get **coloured ASCII art** instead. Games without art get a generated ASCII placeholder.
 - **Add games or installers.** Pick an `.exe`/`.msi` with the built-in file browser and choose any detected Wine or Proton build.
   An installer runs in its own prefix. When it finishes, play_killer scans the prefix and asks which installed `.exe` the Play button should launch.
-- **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (Dolphin, DuckStation, PPSSPP, Flycast, PCSX2) and other Flatpak apps and AppImages are listed to pick from. Each emulator game can be its own library entry, and a whole folder of games can be added at once (see below).
+- **Linux programs & emulators.** Choose **Linux** as the runner to add a Linux program, an AppImage or a Flatpak app. Installed emulators (RetroArch, Dolphin, DuckStation, PCSX2, RPCS3, Cemu, Ryujinx, xemu and more) and other Flatpak apps and AppImages are listed to pick from. Each emulator game can be its own library entry, and a whole folder of games can be added at once (see below).
 - **Saves.** The **▣ Saves** button (top right, and on each game's page) lists every game's save folders and backs them up as `.zip` files: by hand, for all games at once, or automatically after each session. Restoring a backup first backs up what's there. Emulators' memory cards and save states are known; Wine/Proton games' save folders are found after you play (see below).
 - **Game page.** It shows a short description, playtime and last played date, with a large rectangular **PLAY** button, any extra launch options, and buttons for **Proton options** (Wine options for Wine games), **Mods**, **Saves**, the controller profile, the last log and **Uninstall**.
 - **Proton options & Mods** per game: environment variables, DLL overrides, winecfg, runtimes through winetricks, extra launch options, running other programs in the game's prefix, and one-click switches for mod loaders (see below).
@@ -267,11 +267,11 @@ The **Installed** tab lists every Wine and Proton build play_killer can use: sys
 
 Besides Wine and Proton builds, the **Runner** row of the add/edit form has **Linux (native)** as its last choice (press ← from the first build to get there). It runs:
 - a Linux **program or script**, started directly;
-- an **AppImage** (it must be executable: `chmod +x`; most AppImages also need FUSE 2: `sudo pacman -S fuse2`);
+- an **AppImage** (it must be executable: `chmod +x`; most AppImages also need FUSE 2 from your package manager);
 - a **Flatpak app**: the program is `flatpak` and the arguments start with `run <app id>`, e.g. `run org.DolphinEmu.dolphin-emu`.
 
 With Linux chosen, **Enter on Program** lists what's installed:
-- **Emulators** play_killer knows, marked ◆, whether they're Flatpaks, installed with your package manager or AppImages: Dolphin (GameCube, Wii), DuckStation (PlayStation), PPSSPP (PSP), Flycast (Dreamcast, NAOMI, Atomiswave) and PCSX2 (PlayStation 2).
+- **Emulators** play_killer knows, marked ◆, whether they're Flatpaks, installed with your package manager or AppImages: RetroArch (many systems, through its cores), Dolphin (GameCube, Wii), DuckStation (PlayStation), PCSX2 (PlayStation 2), RPCS3 (PlayStation 3), PPSSPP (PSP), Flycast (Dreamcast, NAOMI, Atomiswave), Cemu (Wii U), Ryujinx (Switch, the Ryubing release), xemu (Xbox), Azahar (3DS), melonDS (DS), mGBA (Game Boy, Game Boy Color, Game Boy Advance) and DOSBox Staging (DOS). play_killer finds the ones you've installed; it doesn't install emulators.
 - **Other Flatpak apps**, and **AppImages** in `~/Applications`, `~/AppImages`, `~/Apps`, `~/bin`, `~/.local/bin` and `~/Downloads`.
 - **Browse for a program or AppImage…** for anything else.
 
@@ -305,6 +305,17 @@ The game starts with the emulator's own options for that:
 | PPSSPP | `--fullscreen <file>` | .iso .cso .chd .pbp .elf .prx |
 | Flycast | `<file>` | .cdi .gdi .chd .cue .m3u .zip .7z .lst |
 | PCSX2 | `-batch -fullscreen -- <file>` | .iso .chd .cso .zso .gz .cue .m3u .elf .mdf .bin |
+| RPCS3 | `--no-gui <file>` | .iso .bin (a game's `EBOOT.BIN`) .self .elf |
+| Cemu | `-f -g <file>` | .wua .wud .wux .rpx .elf |
+| Ryujinx | `--fullscreen <file>` | .nsp .xci .nca .nro .nso |
+| xemu | `-full-screen -dvd_path <file>` | .iso .xiso |
+| Azahar | `<file>` | .3ds .3dsx .cci .cxi .app .elf .axf |
+| melonDS | `-f <file>` | .nds .dsi .srl .zip .7z |
+| mGBA | `-f <file>` | .gba .gbc .gb .sgb .zip .7z |
+| DOSBox Staging | `-fullscreen <file>` | .exe .com .bat |
+| RetroArch | `-f <file>` | .nes .fds .sfc .smc .gb .gbc .gba .md .gen .smd .sms .gg .32x .pce .n64 .z64 .v64 .nds .a26 .a78 .lnx .ws .wsc .ngp .ngc .vb .zip .7z .chd .cue .iso .m3u |
+
+RetroArch also needs to know which core runs a game: put `-L` and the core's name in the **Arguments** before adding the game file (or before **Many games**, so every game in the folder gets it), e.g. `-L snes9x` or `-L mupen64plus_next`. play_killer stops with an explanation if it's missing. For several systems, add the folder once per core, choosing a different category each time.
 
 To start a game differently, put `{rom}` in the **Arguments** where the file should go; the arguments are then used as they are (e.g. `run org.DolphinEmu.dolphin-emu -e {rom}` without batch mode). A Flatpak emulator is also given read access to the game file's folder (`--filesystem=<folder>:ro`), which its sandbox may otherwise hide. Launch options that use the same emulator start the same game file.
 
@@ -327,6 +338,14 @@ A game's saves page lists:
     | PPSSPP | `ppsspp/PSP/SAVEDATA`, `ppsspp/PSP/PPSSPP_STATE` |
     | Flycast | `flycast` (VMU saves & save states) |
     | PCSX2 | `PCSX2/memcards`, `PCSX2/sstates` |
+    | RPCS3 | `rpcs3/dev_hdd0/home/00000001/savedata` |
+    | Cemu | `Cemu/mlc01/usr/save` |
+    | Ryujinx | `Ryujinx/bis/user/save` |
+    | xemu | `xemu/xemu` (the hard drive image holds the saves) |
+    | Azahar | `azahar-emu/sdmc` (SD card), `azahar-emu/states` |
+    | RetroArch | `retroarch/saves`, `retroarch/states` |
+
+    melonDS, mGBA and DOSBox Staging keep saves next to the game file or inside the game's folder by default: add that folder with **+ Add save folder…**.
 
   - *found*: for Wine and Proton games, play_killer looks at the prefix's `Documents`, `Saved Games` and `AppData` folders before and after each session, and adds the game folders that changed (skipping caches, shader caches, logs and crash dumps).
   - *added*: **+ Add save folder…** picks one yourself, for example a save folder inside the game's own folder.

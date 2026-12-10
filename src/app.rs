@@ -2453,7 +2453,7 @@ impl App {
         let problems = if native {
             let mut v = crate::native::preflight(exe, args);
             if let Some(r) = rom {
-                v.extend(crate::native::rom_problems(r));
+                v.extend(crate::native::rom_problems(exe, args, r));
             }
             v
         } else {

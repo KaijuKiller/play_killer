@@ -4,6 +4,11 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **More emulators.** RetroArch, RPCS3, Cemu, Ryujinx (Ryubing), xemu, Azahar, melonDS,
+  mGBA and DOSBox Staging are found when installed (Flatpak, package or AppImage), start
+  their games full screen, and the ones with a fixed save folder have it as a save
+  location. A RetroArch game without `-L <core>` explains what's missing instead of opening
+  the menu.
 - **Your own themes.** Options › *Edit themes…* lists every theme, makes editable copies,
   edits colours (type one, or ←/→ for lighter/darker) with a live preview, and warns about
   hard-to-read colour pairs. Custom themes are `.theme` files in

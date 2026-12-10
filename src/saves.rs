@@ -59,6 +59,24 @@ const PRESETS: &[(&str, &str, Base, &str)] = &[
     ("flycast", "VMU saves & save states", Base::Data, "flycast"),
     ("pcsx2", "Memory cards", Base::Config, "PCSX2/memcards"),
     ("pcsx2", "Save states", Base::Config, "PCSX2/sstates"),
+    (
+        "rpcs3",
+        "Saves",
+        Base::Config,
+        "rpcs3/dev_hdd0/home/00000001/savedata",
+    ),
+    ("cemu", "Saves", Base::Data, "Cemu/mlc01/usr/save"),
+    ("ryujinx", "Saves", Base::Config, "Ryujinx/bis/user/save"),
+    (
+        "xemu",
+        "hard drive & settings (holds the saves)",
+        Base::Data,
+        "xemu/xemu",
+    ),
+    ("azahar", "Saves (SD card)", Base::Data, "azahar-emu/sdmc"),
+    ("azahar", "Save states", Base::Data, "azahar-emu/states"),
+    ("retroarch", "Saves", Base::Config, "retroarch/saves"),
+    ("retroarch", "Save states", Base::Config, "retroarch/states"),
 ];
 
 /// Where an emulator keeps its files: inside its Flatpak sandbox, or the usual XDG folders.
@@ -343,12 +361,14 @@ pub struct SharedSet {
 }
 
 /// An emulator's entries share one set of backups (a Flatpak and an installed copy of one
-/// emulator save to different folders, so each has its own).
+/// emulator save to different folders, so each has its own). Emulators without a shared save
+/// folder (saves next to each game) don't.
 pub fn shared_set(g: &Game) -> Option<SharedSet> {
     if g.runner_kind != RunnerKind::Native {
         return None;
     }
-    let emu = native::which_emulator(&g.exe, &g.args)?;
+    let emu =
+        native::which_emulator(&g.exe, &g.args).filter(|e| PRESETS.iter().any(|p| p.0 == e.key))?;
     let flatpak = native::flatpak_id(&g.exe, &g.args).is_some();
     Some(SharedSet {
         dir: format!(
@@ -603,6 +623,21 @@ mod tests {
         let l = locations(&g);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].path, PathBuf::from("/x"));
+        g.exe = "flatpak".into();
+        g.args = "run io.github.ryubing.Ryujinx".into();
+        g.saves_hidden.clear();
+        let p = presets(&g);
+        assert!(p[0]
+            .path
+            .ends_with(".var/app/io.github.ryubing.Ryujinx/config/Ryujinx/bis/user/save"));
+        g.exe = "/usr/bin/retroarch".into();
+        g.args = "-L snes9x".into();
+        let p = presets(&g);
+        assert_eq!(p.len(), 2);
+        assert!(p[1].path.ends_with("retroarch/states"));
+        g.exe = "/usr/bin/mgba-qt".into();
+        assert!(presets(&g).is_empty());
+        assert!(shared_set(&g).is_none());
         g.runner_kind = RunnerKind::Wine;
         assert!(presets(&g).is_empty());
     }
