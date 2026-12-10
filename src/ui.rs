@@ -1773,6 +1773,26 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
                     ),
                 ]
             }
+            PageRow::DesktopShortcut => {
+                if crate::shortcuts::desktop_file(&g).exists() {
+                    vec![
+                        Span::raw("Remove from applications menu"),
+                        Span::styled("  it's there now", dim),
+                    ]
+                } else {
+                    vec![
+                        Span::raw("Add to applications menu"),
+                        Span::styled("  start it from your desktop's menu or launcher", dim),
+                    ]
+                }
+            }
+            PageRow::SteamShortcut => vec![
+                Span::raw("Add to Steam"),
+                Span::styled(
+                    "  as a non-Steam game, with its cover (close Steam first)",
+                    dim,
+                ),
+            ],
             PageRow::GamescopeArgs => vec![
                 Span::styled("    Gamescope options  ", dim),
                 Span::styled(g.tools.gamescope_args(), Style::new().fg(t.white)),

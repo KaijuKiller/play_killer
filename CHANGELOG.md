@@ -4,6 +4,10 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **Start games from outside.** `play_killer run <game>` starts a game without the menus
+  (playtime, backups and remapping included) and `play_killer --list` lists the library.
+  Each game's options page can add it to your applications menu or to Steam as a
+  non-Steam game, with its cover.
 - **GameMode, MangoHud and Gamescope** switches on each game's options page, with Gamescope's
   own options (`-f` by default). Missing tools stop the launch with the install command for
   your distribution.

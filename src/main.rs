@@ -27,6 +27,7 @@ mod runners;
 mod saves;
 mod savescfg;
 mod sgdb;
+mod shortcuts;
 mod theme;
 mod themecfg;
 mod tools;
@@ -52,6 +53,8 @@ const HELP: &str = "play_killer — terminal launcher for Windows games & apps (
 
 USAGE:
     play_killer [--tenfoot | --desktop] [--ascii]
+    play_killer run <game>    start a game without the menus (name, part of it, or id)
+    play_killer --list        list the library: id, name, runner, last played
 
 OPTIONS:
     --tenfoot     start in the 10-foot (TV / controller) UI
@@ -85,6 +88,11 @@ fn main() -> Result<()> {
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("play_killer {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    match args.first().map(String::as_str) {
+        Some("run") => std::process::exit(cli_run(&args[1..])),
+        Some("--list") | Some("list") => std::process::exit(cli_list()),
+        _ => {}
     }
 
     let paths = config::Paths::new()?;
@@ -126,6 +134,84 @@ fn main() -> Result<()> {
     let res = run(&mut terminal, &mut app, rx);
     restore_terminal();
     res
+}
+
+/// `play_killer --list`: the library, one game per line, tab-separated.
+fn cli_list() -> i32 {
+    let paths = match config::Paths::new() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("play_killer: {e:#}");
+            return 1;
+        }
+    };
+    let lib = library::Library::load(&paths);
+    for g in &lib.games {
+        println!(
+            "{}\t{}\t{}\t{}",
+            g.id,
+            g.name,
+            g.runner_kind.label(),
+            g.last_played
+                .map(library::format_date)
+                .unwrap_or_else(|| "-".into())
+        );
+    }
+    0
+}
+
+/// `play_killer run <game>`: starts a game like Play does, waits for it to close (keeping
+/// playtime and the backup after playing), and prints what went wrong if it didn't start.
+fn cli_run(rest: &[String]) -> i32 {
+    let query = rest.join(" ");
+    if query.trim().is_empty() {
+        eprintln!("usage: play_killer run <game name, part of it, or id>");
+        return 2;
+    }
+    let paths = match config::Paths::new() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("play_killer: {e:#}");
+            return 1;
+        }
+    };
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(paths, tx);
+    let (id, name) = match shortcuts::find(&app.library.games, &query) {
+        Ok(g) => (g.id.clone(), g.name.clone()),
+        Err(e) => {
+            eprintln!("play_killer: {e}");
+            return 1;
+        }
+    };
+    app.launch(&id);
+    let mut last_toast = String::new();
+    let mut failed = false;
+    loop {
+        if let Some(app::Modal::Message { title, text, .. }) = app.modal.take() {
+            eprintln!("play_killer: {title}\n\n{text}");
+            failed = true;
+        }
+        if let Some((t, _, _)) = &app.toast {
+            if *t != last_toast {
+                eprintln!("play_killer: {t}");
+                last_toast = t.clone();
+            }
+        }
+        if !app.running.contains_key(&id) && app.save_job.is_none() {
+            break;
+        }
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) {
+            app.on_event(ev);
+        }
+        app.tick();
+    }
+    if failed {
+        eprintln!("play_killer: {name} didn't start");
+        1
+    } else {
+        0
+    }
 }
 
 fn restore_terminal() {

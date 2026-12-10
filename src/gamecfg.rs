@@ -80,6 +80,10 @@ pub enum PageRow {
     /// Gamescope, MangoHud or GameMode on or off.
     Tool(crate::tools::Tool),
     GamescopeArgs,
+    /// Add (or remove) the game's entry in the desktop's applications menu.
+    DesktopShortcut,
+    /// Add the game to Steam as a non-Steam game.
+    SteamShortcut,
     /// The folder mods are installed into.
     ModRoot,
     /// An installed mod (index into the load order).
@@ -474,6 +478,32 @@ impl App {
                 }
             }
             PageRow::Tool(t) => self.toggle_tool(&id, t),
+            PageRow::DesktopShortcut => {
+                let file = crate::shortcuts::desktop_file(&g);
+                if file.exists() {
+                    crate::shortcuts::remove_desktop(&g);
+                    self.toast("Removed from the applications menu", false);
+                } else {
+                    match crate::shortcuts::add_desktop(&g) {
+                        Ok(_) => {
+                            self.toast(format!("{} is in your applications menu", g.name), false)
+                        }
+                        Err(e) => self.error("Couldn't add the shortcut", format!("{e:#}")),
+                    }
+                }
+            }
+            PageRow::SteamShortcut => {
+                match crate::shortcuts::add_steam(&g) {
+                    Ok(n) => self.toast(
+                        format!(
+                        "Added to Steam{} — it shows up under Non-Steam games when Steam starts",
+                        if n > 1 { format!(" ({} accounts)", n) } else { String::new() }
+                    ),
+                        false,
+                    ),
+                    Err(e) => self.error("Couldn't add the game to Steam", format!("{e:#}")),
+                }
+            }
             PageRow::GamescopeArgs => self.text_modal(
                 "Gamescope options (e.g. -f -W 2560 -H 1440 -r 60)",
                 g.tools.gamescope_args(),
@@ -1431,6 +1461,8 @@ fn tool_rows(g: &Game, v: &mut Vec<PageRow>) {
     if g.tools.gamescope {
         v.push(PageRow::GamescopeArgs);
     }
+    v.push(PageRow::Section("Shortcuts"));
+    v.extend([PageRow::DesktopShortcut, PageRow::SteamShortcut]);
 }
 
 #[cfg(test)]

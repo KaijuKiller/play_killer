@@ -399,6 +399,22 @@ The rest of the page (Wine and Proton games):
 
 Tools started here (winecfg, winetricks, other programs) log to `<game>-tools.log`, don't count as playtime, and can be stopped with **Stop** on the game page or **Ctrl+K**. Every game log lists the variables and overrides that were used.
 
+## Starting games from outside play_killer
+
+Every game can be started without opening the menus:
+
+```bash
+play_killer run "Half-Life"
+```
+
+`run` takes the game's name, a part of it only one game has, or its id. It starts the game exactly like **Play** (same checks, settings, controller remapping and log), waits for it to close, adds the playtime and makes the backup after playing. If the game doesn't start, the explanation is printed and the exit code is 1. `play_killer --list` prints the library, one game per line: id, name, runner and when it was last played, separated by tabs.
+
+The **Shortcuts** section of a game's options page uses this:
+- **Add to applications menu** writes a desktop entry (`~/.local/share/applications/play_killer-<id>.desktop`) with the game's icon or cover, so it shows up in your desktop's menu and launcher. Selecting it again removes it, as does removing the game.
+- **Add to Steam** adds the game to Steam as a non-Steam game, for every Steam account on the computer, with its cover as the library artwork. Steam has to be closed (it rewrites the list when it exits); the game appears when Steam starts again. Its previous list is kept as `shortcuts.vdf.play_killer-backup` next to it. In Steam's Game Mode (Steam Deck) the game then starts straight from the library. Steam's Flatpak isn't supported, as it can't start programs outside its sandbox.
+
+Both point at the play_killer program you're running (the AppImage file itself for an AppImage), so add them again if you move it.
+
 ## Troubleshooting launches
 
 Before starting a game or installer, play_killer checks the setup. If something will certainly fail, it stops and explains what's wrong and the exact fix. It checks for:

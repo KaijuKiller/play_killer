@@ -2266,6 +2266,7 @@ impl App {
             return;
         };
         let g = self.library.games.remove(pos);
+        crate::shortcuts::remove_desktop(&g);
         for p in [&g.cover, &g.icon].into_iter().flatten() {
             if p.starts_with(self.paths.covers()) || p.starts_with(self.paths.icons()) {
                 let _ = fs::remove_file(p);
