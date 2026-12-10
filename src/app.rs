@@ -14,7 +14,7 @@ use crate::sgdb::{self, ImageKind, SgdbGame, SgdbImage};
 use crate::theme::{self, Theme};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -125,6 +125,10 @@ pub enum AppEvent {
         game_id: String,
         kind: ImageKind,
         result: Result<PathBuf, String>,
+    },
+    AutoCover {
+        game_id: String,
+        result: Result<Option<PathBuf>, String>,
     },
     MapperStatus {
         game_id: String,
@@ -246,6 +250,8 @@ pub enum OptRow {
     ProtonDl,
     Sgdb,
     SgdbKey,
+    SgdbAuto,
+    SgdbFetch,
     Controller,
     Controls,
     Runners,
@@ -1036,6 +1042,11 @@ pub struct App {
     pub options_sel: usize,
     pub proton: ProtonState,
     pub covers: Option<CoverPicker>,
+    /// Games waiting for an automatic cover, fetched one at a time.
+    cover_queue: VecDeque<String>,
+    cover_busy: bool,
+    /// A "fetch missing covers" run: (covers found, games looked up, games to look up).
+    cover_run: Option<(usize, usize, usize)>,
     pub jobs: Vec<JobHandle>,
     pub installed: HashMap<String, PathBuf>,
     pub running: HashMap<String, Instant>,
@@ -1145,6 +1156,9 @@ impl App {
                 fetching: SOURCES.iter().map(|_| false).collect(),
             },
             covers: None,
+            cover_queue: VecDeque::new(),
+            cover_busy: false,
+            cover_run: None,
             jobs: Vec::new(),
             installed,
             running: HashMap::new(),
@@ -1411,7 +1425,7 @@ impl App {
             OptRow::Sgdb,
         ];
         if self.settings.steamgriddb {
-            v.push(OptRow::SgdbKey);
+            v.extend([OptRow::SgdbKey, OptRow::SgdbAuto, OptRow::SgdbFetch]);
         }
         v.extend([
             OptRow::Controller,
@@ -1478,6 +1492,108 @@ impl App {
         thread::spawn(move || {
             let _ = tx.send(f());
         });
+    }
+
+    /// True when covers can be fetched: SteamGridDB on and a key entered.
+    fn sgdb_ready(&self) -> bool {
+        self.settings.steamgriddb && !self.settings.steamgriddb_key.trim().is_empty()
+    }
+
+    /// Fetches covers for newly added games that have none, if automatic covers are on.
+    fn auto_covers(&mut self, ids: Vec<String>) {
+        if self.settings.auto_covers && self.sgdb_ready() {
+            self.queue_covers(ids);
+        }
+    }
+
+    /// Adds games to the cover queue (skipping ones with a cover or already queued) and starts it.
+    fn queue_covers(&mut self, ids: Vec<String>) -> usize {
+        let mut n = 0;
+        for id in ids {
+            let has = self
+                .library
+                .get(&id)
+                .map(|g| g.cover.is_some())
+                .unwrap_or(true);
+            if !has && !self.cover_queue.contains(&id) {
+                self.cover_queue.push_back(id);
+                n += 1;
+            }
+        }
+        self.next_cover();
+        n
+    }
+
+    /// Looks up the next queued game's cover in the background.
+    fn next_cover(&mut self) {
+        if self.cover_busy || !self.sgdb_ready() {
+            return;
+        }
+        while let Some(id) = self.cover_queue.pop_front() {
+            let Some(g) = self.library.get(&id).filter(|g| g.cover.is_none()) else {
+                if let Some(r) = self.cover_run.as_mut() {
+                    r.1 += 1;
+                }
+                continue;
+            };
+            let name = g.name.clone();
+            let key = self.settings.steamgriddb_key.clone();
+            let dir = self.paths.covers();
+            self.cover_busy = true;
+            self.spawn(move || {
+                let _ = fs::create_dir_all(&dir);
+                AppEvent::AutoCover {
+                    result: sgdb::auto_cover(&key, &name, &dir, &id).map_err(|e| e.to_string()),
+                    game_id: id,
+                }
+            });
+            return;
+        }
+        self.finish_cover_run();
+    }
+
+    fn finish_cover_run(&mut self) {
+        if let Some((found, _, total)) = self.cover_run.take() {
+            self.toast(
+                format!(
+                    "Found covers for {} of {} game{}",
+                    found,
+                    total,
+                    if total == 1 { "" } else { "s" }
+                ),
+                false,
+            );
+        }
+    }
+
+    /// Options › Fetch missing covers: every game without a cover.
+    fn fetch_missing_covers(&mut self) {
+        if !self.sgdb_ready() {
+            return self.toast(
+                "Add your SteamGridDB API key (steamgriddb.com → Preferences → API)",
+                false,
+            );
+        }
+        if self.cover_run.is_some() {
+            return self.toast("Already fetching covers", false);
+        }
+        let ids: Vec<String> = self
+            .library
+            .games
+            .iter()
+            .filter(|g| g.cover.is_none())
+            .map(|g| g.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return self.toast("Every game has a cover", false);
+        }
+        let queued_before = self.cover_queue.len() + usize::from(self.cover_busy);
+        let n = self.queue_covers(ids);
+        self.cover_run = Some((0, 0, n + queued_before));
+        self.toast(
+            format!("Looking for covers for {} games…", n + queued_before),
+            false,
+        );
     }
 
     fn select_game_id(&mut self, id: &str) {
@@ -3225,6 +3341,7 @@ impl App {
             let id = game.id.clone();
             self.library.games.push(game);
             self.save_library();
+            self.auto_covers(vec![id.clone()]);
             self.filter.clear();
             self.select_game_id(&id);
             self.detail_id = id;
@@ -3329,6 +3446,7 @@ impl App {
         let id = game.id.clone();
         self.library.games.push(game);
         self.save_library();
+        self.auto_covers(vec![id.clone()]);
         self.filter.clear();
         self.select_game_id(&id);
         self.detail_id = id;
@@ -3393,6 +3511,7 @@ impl App {
             .filter(|s| !s.is_empty())
             .map(|s| PathBuf::from(shellexpand(s)));
         let mut first = None;
+        let mut added = Vec::new();
         for rg in games {
             let g = Game {
                 id: library::new_id(),
@@ -3407,9 +3526,11 @@ impl App {
                 ..Default::default()
             };
             first.get_or_insert(g.id.clone());
+            added.push(g.id.clone());
             self.library.games.push(g);
         }
         self.save_library();
+        self.auto_covers(added);
         self.filter.clear();
         self.screen = Screen::Library;
         if let Some(id) = first {
@@ -3437,6 +3558,7 @@ impl App {
         let name = draft.name.clone();
         self.library.games.push(draft);
         self.save_library();
+        self.auto_covers(vec![id.clone()]);
         self.filter.clear();
         self.select_game_id(&id);
         self.detail_id = id;
@@ -3490,6 +3612,13 @@ impl App {
                         "Add your SteamGridDB API key (steamgriddb.com → Preferences → API)",
                         false,
                     );
+                }
+            }
+            OptRow::SgdbAuto => self.settings.auto_covers = !self.settings.auto_covers,
+            OptRow::SgdbFetch => {
+                if fwd {
+                    self.modal = None;
+                    self.fetch_missing_covers();
                 }
             }
             OptRow::SgdbKey => {
@@ -5141,6 +5270,43 @@ impl App {
                     }
                 }
             }
+            AppEvent::AutoCover { game_id, result } => {
+                self.cover_busy = false;
+                match result {
+                    Ok(Some(path)) => {
+                        let mut used = false;
+                        if let Some(g) = self.library.get_mut(&game_id) {
+                            if g.cover.is_none() {
+                                g.cover = Some(path.clone());
+                                used = true;
+                            }
+                        }
+                        if used {
+                            self.images.invalidate(&path);
+                            self.save_library();
+                            if let Some(r) = self.cover_run.as_mut() {
+                                r.0 += 1;
+                            }
+                        } else {
+                            let _ = fs::remove_file(&path);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let rejected = e == sgdb::KEY_REJECTED;
+                        if rejected || self.cover_run.is_some() || self.cover_queue.is_empty() {
+                            self.toast(format!("Couldn't fetch a cover: {}", e), true);
+                        }
+                        if rejected {
+                            self.cover_queue.clear();
+                        }
+                    }
+                }
+                if let Some(r) = self.cover_run.as_mut() {
+                    r.1 += 1;
+                }
+                self.next_cover();
+            }
             AppEvent::SgdbApplied {
                 game_id,
                 kind,
@@ -6209,6 +6375,146 @@ mod tests {
         let mut app = App::new(Paths::new().unwrap(), tx);
         app.controls = Controls::default();
         app
+    }
+
+    /// A stand-in for SteamGridDB: knows one game, "Spyro the Dragon", with one 600×900 cover.
+    fn fake_sgdb() -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        let base = addr.clone();
+        thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut line = String::new();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                r.read_line(&mut line).unwrap();
+                let mut auth = String::new();
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    if h.to_lowercase().starts_with("authorization:") {
+                        auth = h.trim().to_string();
+                    }
+                }
+                let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                let (status, body): (&str, Vec<u8>) = if path.starts_with("/img/") {
+                    ("200 OK", b"PNGDATA".to_vec())
+                } else if !auth.ends_with("good-key") {
+                    ("401 Unauthorized", b"{}".to_vec())
+                } else if path.starts_with("/search/autocomplete/Spyro") {
+                    (
+                        "200 OK",
+                        br#"{"success":true,"data":[{"id":7,"name":"Spyro the Dragon"}]}"#.to_vec(),
+                    )
+                } else if path.starts_with("/search/") {
+                    ("200 OK", br#"{"success":true,"data":[]}"#.to_vec())
+                } else if path.starts_with("/grids/game/7") {
+                    let b = format!(
+                        r#"{{"success":true,"data":[{{"id":1,"url":"{0}/img/1.jpg","width":460,"height":215}},{{"id":2,"url":"{0}/img/2.png","width":600,"height":900}}]}}"#,
+                        base
+                    );
+                    ("200 OK", b.into_bytes())
+                } else {
+                    ("404 Not Found", b"{}".to_vec())
+                };
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    status,
+                    body.len()
+                );
+                let _ = c.write_all(&body);
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn automatic_covers() {
+        let _env = env_lock();
+        let root = std::env::temp_dir().join(format!("pk-app-covers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        std::env::set_var("PLAY_KILLER_HOME", &root);
+        std::env::set_var("PK_SGDB_TEST_URL", fake_sgdb());
+        // The fake server is local: don't send requests through a proxy.
+        let proxies: Vec<(&str, Option<std::ffi::OsString>)> = [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var_os(k)))
+        .collect();
+        for (k, _) in &proxies {
+            std::env::remove_var(k);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(Paths::new().unwrap(), tx);
+        let add = |app: &mut App, name: &str| {
+            let g = Game {
+                id: library::new_id(),
+                name: name.into(),
+                ..Default::default()
+            };
+            let id = g.id.clone();
+            app.library.games.push(g);
+            id
+        };
+        let spyro = add(&mut app, "Spyro the Dragon");
+        let other = add(&mut app, "Nothing Like It");
+        let pump = |app: &mut App, rx: &std::sync::mpsc::Receiver<AppEvent>| {
+            while app.cover_busy {
+                let ev = rx.recv_timeout(Duration::from_secs(10)).expect("no reply");
+                app.on_event(ev);
+            }
+        };
+
+        // Off without SteamGridDB and a key.
+        app.auto_covers(vec![spyro.clone()]);
+        assert!(!app.cover_busy && app.cover_queue.is_empty());
+
+        app.settings.steamgriddb = true;
+        app.settings.steamgriddb_key = "good-key".into();
+        app.auto_covers(vec![spyro.clone(), other.clone()]);
+        pump(&mut app, &rx);
+        let cover = app.library.get(&spyro).unwrap().cover.clone().unwrap();
+        assert!(cover.ends_with(format!("{}-2.png", spyro)));
+        assert_eq!(fs::read(&cover).unwrap(), b"PNGDATA");
+        assert!(app.library.get(&other).unwrap().cover.is_none());
+
+        // Turned off: new games aren't looked up; fetching missing covers still works.
+        app.settings.auto_covers = false;
+        let spyro2 = add(&mut app, "Spyro: the dragon");
+        app.auto_covers(vec![spyro2.clone()]);
+        assert!(!app.cover_busy);
+        app.fetch_missing_covers();
+        assert_eq!(app.cover_run, Some((0, 0, 2)));
+        pump(&mut app, &rx);
+        assert!(app.cover_run.is_none());
+        assert!(app.library.get(&spyro2).unwrap().cover.is_some());
+        assert!(app.toast.as_ref().unwrap().0.contains("1 of 2"));
+
+        // A rejected key stops the queue and says why.
+        app.settings.steamgriddb_key = "bad".into();
+        let a = add(&mut app, "Spyro the Dragon");
+        let b = add(&mut app, "Spyro the Dragon");
+        app.settings.auto_covers = true;
+        app.auto_covers(vec![a, b]);
+        pump(&mut app, &rx);
+        assert!(app.cover_queue.is_empty());
+        assert!(app.toast.as_ref().unwrap().0.contains("rejected"));
+        std::env::remove_var("PK_SGDB_TEST_URL");
+        for (k, v) in proxies {
+            if let Some(v) = v {
+                std::env::set_var(k, v);
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

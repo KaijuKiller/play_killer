@@ -9,6 +9,10 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   their games full screen, and the ones with a fixed save folder have it as a save
   location. A RetroArch game without `-L <core>` explains what's missing instead of opening
   the menu.
+- **Automatic covers.** With a SteamGridDB key entered, games you add (one at a time or a
+  whole folder of emulator games) get their cover automatically when the name clearly
+  matches. Options › *Fetch missing covers* does the same for the whole library, and
+  *Covers for new games* turns the automatic part off. Without a key nothing changes.
 - **Your own themes.** Options › *Edit themes…* lists every theme, makes editable copies,
   edits colours (type one, or ←/→ for lighter/darker) with a live preview, and warns about
   hard-to-read colour pairs. Custom themes are `.theme` files in

@@ -87,6 +87,8 @@ pub struct Settings {
     pub proton_downloads: bool,
     pub steamgriddb: bool,
     pub steamgriddb_key: String,
+    /// Fetch a cover from SteamGridDB for games added without one (needs the key).
+    pub auto_covers: bool,
     pub controller: bool,
     /// Remap controllers in games using per-game profiles (virtual devices via uinput).
     pub ingame_remap: bool,
@@ -114,6 +116,7 @@ impl Default for Settings {
             proton_downloads: false,
             steamgriddb: false,
             steamgriddb_key: String::new(),
+            auto_covers: true,
             controller: true,
             ingame_remap: true,
             default_runner: None,

@@ -32,7 +32,7 @@ It never connects to a game store: you add your own installers and executables.
   - **Categories…**: create, rename, reorder and delete categories
   - Images: Auto / Force imgcat / ASCII art
   - **Proton downloads**: turning it on adds a **↓ Proton** button next to Options. From there you can download GE-Proton, Wine-GE or Kron4ek Wine builds straight from GitHub releases. Progress bars appear in the library grid panel.
-  - **SteamGridDB covers**: turning it on adds **Customize Cover** to each game page (needs a free API key from steamgriddb.com → Preferences → API). You can browse covers and icons for a game and apply one.
+  - **SteamGridDB covers**: turning it on adds **Customize Cover** to each game page (needs a free API key from steamgriddb.com → Preferences → API). You can browse covers and icons for a game and apply one. With the key set, games you add get a cover automatically: play_killer looks up the game's name and uses the top-rated cover, only when the name clearly matches (otherwise the game keeps the default art). **Covers for new games** turns this off, and **Fetch missing covers** looks up every game without one, for example a library added before you entered the key. Without a key nothing is looked up or downloaded.
   - Controller on/off, default runner, rescan runners
   - **Installed Wine/Proton…**: see and remove installed versions (see below)
   - **Controls & presets…**: an input mapping screen (see below)
@@ -490,5 +490,5 @@ play_killer is released under the [MIT License](LICENSE).
 
 Release binaries include third-party code under permissive licenses: Rust crates, plus SDL3 and liblzma, which are compiled into the portable build. The full texts are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); regenerate it with `scripts/third-party-licenses.sh`.
 
-play_killer is an independent project. It isn't affiliated with or endorsed by Valve, Steam, the Wine project, GloriousEggroll, SteamGridDB, Lutris or Heroic. Their names are used only to describe compatibility. play_killer doesn't include or redistribute Wine, Proton or any game; it downloads runners from their official release pages when you ask it to.
+play_killer is an independent project. It isn't affiliated with or endorsed by Valve, Steam, the Wine project, GloriousEggroll, SteamGridDB, Lutris or Heroic. Their names are used only to describe compatibility. play_killer doesn't include or redistribute Wine, Proton or any game; it downloads runners from their official release pages when you ask it to, and covers from SteamGridDB only once you've entered your own SteamGridDB key.
 

@@ -4180,6 +4180,15 @@ fn opt_value(app: &App, row: OptRow) -> (String, String) {
                 format!("••••{}", &k[k.len().saturating_sub(4)..])
             },
         ),
+        OptRow::SgdbAuto => (
+            "  └ Covers for new games".into(),
+            if app.settings.auto_covers {
+                "Automatic".into()
+            } else {
+                "Off".into()
+            },
+        ),
+        OptRow::SgdbFetch => ("  └ Fetch missing covers".into(), "Enter".into()),
         OptRow::Controller => (
             format!("Controller ({})", crate::controller::backend_name()),
             format!(
