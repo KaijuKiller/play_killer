@@ -144,6 +144,50 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     )
 }
 
+/// The on-screen keyboard: four rows of character keys and a row of wide keys.
+fn draw_osk(f: &mut Frame, t: &Theme, area: Rect, o: crate::osk::Osk) {
+    use crate::osk::{Special, COLS};
+    let key_style = |on: bool| {
+        if on {
+            Style::new().bg(t.accent).fg(t.accent_fg).add_modifier(BOLD)
+        } else {
+            Style::new().bg(t.dark).fg(t.fg)
+        }
+    };
+    let w = (area.width / COLS as u16).max(3);
+    for r in 0..4 {
+        let y = area.y + r as u16 * 2;
+        for c in 0..COLS {
+            let Some(ch) = o.key(r, c) else { continue };
+            let x = area.x + c as u16 * w;
+            let cell = Rect::new(x, y, w.saturating_sub(1), 1);
+            rw(
+                f,
+                Paragraph::new(ch.to_string())
+                    .alignment(Alignment::Center)
+                    .style(key_style(o.row == r && o.col == c)),
+                cell,
+            );
+        }
+    }
+    let n = Special::ALL.len() as u16;
+    let sw = area.width / n;
+    for (i, s) in Special::ALL.iter().enumerate() {
+        let on = o.row == 4 && o.col == i;
+        let mut style = key_style(on);
+        if *s == Special::Shift && o.shift && !on {
+            style = style.fg(t.accent).add_modifier(BOLD);
+        }
+        rw(
+            f,
+            Paragraph::new(s.label())
+                .alignment(Alignment::Center)
+                .style(style),
+            Rect::new(area.x + i as u16 * sw, area.y + 8, sw.saturating_sub(1), 1),
+        );
+    }
+}
+
 fn truncate_left(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {
@@ -580,6 +624,13 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             }
             v
         }
+        (Some(Modal::TextEdit { .. }), _) if app.osk.is_some() => vec![
+            ("(A)", "Type"),
+            ("(B)", "Delete"),
+            ("(X)", "Space"),
+            ("(Y)", "Shift"),
+            ("Start", "Done"),
+        ],
         (Some(Modal::TextEdit { .. }), _) => {
             vec![("Enter", "OK"), ("Ctrl+U", "Clear"), ("Esc", "Cancel")]
         }
@@ -4126,6 +4177,7 @@ pub fn modal_rect(app: &App, m: &Modal, area: Rect) -> Rect {
                 (wrapped_lines(text, inner) as u16 + 7).min(area.height.saturating_sub(2)),
             )
         }
+        Modal::TextEdit { .. } if app.osk.is_some() => centered(area, 72, 18),
         Modal::TextEdit { .. } => centered(area, 72, 8),
         Modal::OutPick { .. } => centered(area, 64, area.height.saturating_sub(4).min(34)),
         Modal::ProfilePick { entries, .. } => centered(
@@ -4554,12 +4606,17 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 vertical: 1,
             });
             rw(f, block, rect);
-            let [input, _, btn] = Layout::vertical([
+            let osk_h = if app.osk.is_some() { 10 } else { 0 };
+            let [input, _, keys, btn] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Length(1),
+                Constraint::Length(osk_h),
                 Constraint::Length(3),
             ])
             .areas(inner);
+            if let Some(o) = app.osk {
+                draw_osk(f, &t, keys, o);
+            }
             let shown = if secret && !value.is_empty() {
                 format!(
                     "{}{}",
@@ -5359,6 +5416,43 @@ pub(crate) mod tests {
              .label{{font:600 13px 'DejaVu Sans',sans-serif;color:#bbb;margin:0 0 5px 2px}}\
              </style>{body}"
         )
+    }
+
+    #[test]
+    fn on_screen_keyboard_is_drawn() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let mut app = demo_app("osk");
+        app.modal = Some(Modal::TextEdit {
+            title: "Search".into(),
+            value: "zel".into(),
+            target: crate::app::TextTarget::SgdbSearch,
+            secret: false,
+        });
+        app.osk = Some(crate::osk::Osk {
+            row: 1,
+            col: 2,
+            shift: false,
+        });
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        if std::env::var_os("PK_PRINT").is_some() {
+            println!("{text}");
+        }
+        for needle in ["zel", "Done (Start)", "⌫ (B)", "(A) Type"] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        let qrow = text.lines().find(|l| l.contains(" q ")).unwrap();
+        assert!(qrow.contains(" w ") && qrow.contains(" p "));
     }
 
     /// An App with a small example library (ASCII pictures, no real runners).

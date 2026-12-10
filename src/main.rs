@@ -22,6 +22,7 @@ mod mapper;
 mod mapperd;
 mod mods;
 mod native;
+mod osk;
 mod roms;
 mod runners;
 mod saves;

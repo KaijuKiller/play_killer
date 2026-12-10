@@ -152,6 +152,8 @@ These are the defaults. Everything except Ctrl+C can be remapped in **Options �
 
 In the desktop UI, ← from the leftmost grid column moves into the side menu and → returns to the grid.
 
+Text boxes (search, names, paths, arguments…) get an **on-screen keyboard** as soon as you press a controller button while one is open: D-pad or left stick to move, A types the key, B deletes (or cancels an empty box), X types a space, Y switches case and Start accepts. Typing on a keyboard hides it again. These buttons are fixed and not remappable.
+
 ![The 10-foot UI with category tabs above the game boxes](docs/screenshots/tenfoot.png)
 
 ![Choosing a game's categories](docs/screenshots/categories.png)

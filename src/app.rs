@@ -1090,6 +1090,8 @@ pub struct App {
     pub ctl_return: Screen,
     pub pad_status: PadStatus,
     pub last_pad: Option<(PadInput, Instant)>,
+    /// The on-screen keyboard, while shown under a text box.
+    pub osk: Option<crate::osk::Osk>,
     pub last_key: Option<(String, Instant)>,
     /// Set when SDL must be re-initialised (e.g. Steam Controller HIDAPI toggled).
     pub controller_restart: bool,
@@ -1189,6 +1191,7 @@ impl App {
                 fetching: SOURCES.iter().map(|_| false).collect(),
             },
             covers: None,
+            osk: None,
             update: None,
             library_read_only: loaded.read_only,
             library_backed_up: false,
@@ -1762,6 +1765,10 @@ impl App {
     // ------------------------------------------------------------ dispatch
 
     pub fn dispatch(&mut self, a: Action) {
+        if matches!(a, Action::Char(_) | Action::Backspace | Action::ClearLine) {
+            // Typing on a keyboard: the on-screen one isn't needed.
+            self.osk = None;
+        }
         match a {
             Action::ToggleUi => {
                 self.ui_mode = self.ui_mode.toggle();
@@ -5553,6 +5560,9 @@ impl App {
 
     /// Housekeeping run once per frame.
     pub fn tick(&mut self) {
+        if self.osk.is_some() && !matches!(self.modal, Some(Modal::TextEdit { .. })) {
+            self.osk = None;
+        }
         self.reload_library_if_changed();
         if let Some((_, t, err)) = &self.toast {
             let ttl = if *err { 8 } else { 4 };
@@ -5731,6 +5741,11 @@ impl App {
                     .set_pad(b, cap.col - KEY_SLOTS, Some(sig.input));
                 self.after_bind(b, sig.input.label(), moved);
             }
+            return;
+        }
+        if !matches!(self.modal, Some(Modal::TextEdit { .. })) {
+            self.osk = None;
+        } else if self.osk_pad(sig.input, sig.repeat) {
             return;
         }
         let Some(b) = self.controls.lookup_pad(sig.input) else {
@@ -6703,6 +6718,59 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn on_screen_keyboard() {
+        let mut app = test_app("osk");
+        let press = |app: &mut App, input: PadInput| {
+            app.on_pad(PadSignal {
+                input,
+                repeat: false,
+            })
+        };
+        app.modal = Some(Modal::TextEdit {
+            title: "Name".into(),
+            value: String::new(),
+            target: TextTarget::SgdbSearch,
+            secret: false,
+        });
+        // The first press shows the keyboard on "q" and types it.
+        press(&mut app, PadInput::A);
+        assert!(app.osk.is_some());
+        press(&mut app, PadInput::DPadRight);
+        press(&mut app, PadInput::Y);
+        press(&mut app, PadInput::A);
+        press(&mut app, PadInput::X);
+        let value = |app: &App| match &app.modal {
+            Some(Modal::TextEdit { value, .. }) => value.clone(),
+            _ => "<closed>".into(),
+        };
+        assert_eq!(value(&app), "qW ");
+        press(&mut app, PadInput::B);
+        assert_eq!(value(&app), "qW");
+        // A held A doesn't repeat; a held B does.
+        app.on_pad(PadSignal {
+            input: PadInput::A,
+            repeat: true,
+        });
+        assert_eq!(value(&app), "qW");
+        // A keyboard key hides it.
+        app.dispatch(Action::Char('z'));
+        assert!(app.osk.is_none());
+        assert_eq!(value(&app), "qWz");
+        // B on an empty box cancels.
+        app.modal = Some(Modal::TextEdit {
+            title: "Name".into(),
+            value: String::new(),
+            target: TextTarget::SgdbSearch,
+            secret: false,
+        });
+        press(&mut app, PadInput::DPadDown);
+        press(&mut app, PadInput::B);
+        assert!(app.modal.is_none());
+        app.tick();
+        assert!(app.osk.is_none());
     }
 
     #[test]

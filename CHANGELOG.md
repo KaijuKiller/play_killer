@@ -4,6 +4,8 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **On-screen keyboard** for every text box when you use a controller (A types, B deletes,
+  X space, Y shift, Start done).
 - **Update check**, off unless switched on in Options: once a day it asks GitHub whether a
   newer play_killer exists and tells you. It never downloads anything.
 - **Sorting, Recently played and hidden games.** Sort by name, last played, most played or
