@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0]
 
 - **In-game menu**, off unless switched on in Options: the controller's Guide button opens a
   menu over a game running through Gamescope, to resume, change the volume, mute, switch the
