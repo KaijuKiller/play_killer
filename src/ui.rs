@@ -4330,18 +4330,6 @@ fn opt_value(app: &App, row: OptRow) -> (String, String) {
                 }
             ),
         ),
-        OptRow::IngameMenu => (
-            "In-game menu (Guide button)".into(),
-            format!(
-                "{}{}",
-                on(app.settings.ingame_menu),
-                if app.settings.ingame_menu {
-                    " · games running through Gamescope"
-                } else {
-                    ""
-                }
-            ),
-        ),
         OptRow::TenfootGamescope => (
             "Gamescope (10-foot UI)".into(),
             format!(

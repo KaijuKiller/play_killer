@@ -8,7 +8,6 @@
 )]
 
 mod app;
-mod audio;
 mod config;
 mod controller;
 mod controls;
@@ -18,14 +17,12 @@ mod downloads;
 mod emu;
 mod gamecfg;
 mod images;
-mod ingame;
 mod library;
 mod mapper;
 mod mapperd;
 mod mods;
 mod native;
 mod osk;
-mod overlay;
 mod roms;
 mod runners;
 mod saves;
@@ -85,10 +82,6 @@ fn main() -> Result<()> {
     if args.first().map(|a| a == "--mapper").unwrap_or(false) {
         // Helper process started by the launcher while a remapped game runs.
         std::process::exit(mapperd::run(&args[1..]));
-    }
-    if args.first().map(|a| a == "--overlay").unwrap_or(false) {
-        // Helper started inside Gamescope: draws the in-game menu and runs the game.
-        std::process::exit(overlay::run(&args[1..]));
     }
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print!("{}", HELP);

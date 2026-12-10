@@ -19,9 +19,6 @@ pub struct Tools {
     pub gamescope: bool,
     /// Gamescope's options (empty: `-f`, full screen at the display's size).
     pub gamescope_args: String,
-    /// Put right after Gamescope's `--` (the in-game menu's overlay helper); never saved.
-    #[serde(skip)]
-    pub inside: Vec<String>,
 }
 
 /// One of the tools.
@@ -119,7 +116,6 @@ impl Tools {
                 v.push("--mangoapp".to_string());
             }
             v.push("--".to_string());
-            v.extend(self.inside.iter().cloned());
         } else if self.mangohud && !flatpak {
             v.push("mangohud".to_string());
         }

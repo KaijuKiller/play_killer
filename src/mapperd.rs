@@ -3,10 +3,6 @@
 //! Started by the launcher right before a game and killed when the game exits. It reads the
 //! real controller through SDL3, runs the mapping engine and drives the virtual devices.
 //! The first line on stdout is a JSON status the launcher waits for.
-//!
-//! With PLAY_KILLER_INGAME_MENU=1 it also passes the Guide button to the launcher (one JSON
-//! `PadSignal` per line) for the in-game menu. While the launcher says the menu is open
-//! ("menu 1" on stdin) every input goes to the launcher and the game sees a neutral pad.
 
 use crate::mapper::GameProfile;
 
@@ -21,26 +17,6 @@ fn report(ok: bool, message: impl Into<String>) {
     let line = serde_json::to_string(&Status {
         ok,
         message: message.into(),
-    })
-    .unwrap_or_default();
-    let mut out = std::io::stdout();
-    let _ = writeln!(out, "{}", line);
-    let _ = out.flush();
-}
-
-/// A controller input passed to the launcher's in-game menu.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy)]
-pub struct MenuInput {
-    pub input: crate::controls::PadInput,
-    pub repeat: bool,
-}
-
-#[cfg(all(target_os = "linux", feature = "controller"))]
-fn send_signal(sig: crate::controller::PadSignal) {
-    use std::io::Write;
-    let line = serde_json::to_string(&MenuInput {
-        input: sig.input,
-        repeat: sig.repeat,
     })
     .unwrap_or_default();
     let mut out = std::io::stdout();
@@ -75,9 +51,8 @@ pub fn run(args: &[String]) -> i32 {
 mod imp {
     use super::*;
     use crate::controller::Controller;
-    use crate::controls::PadInput;
     use crate::controls::Tuning;
-    use crate::mapper::{Frame, GyroAct, Mapper, PadBtn};
+    use crate::mapper::{GyroAct, Mapper};
     use crate::vdev::{self, Rumble, VirtualKeyboard, VirtualMouse, VirtualPad};
     use std::time::{Duration, Instant};
 
@@ -147,22 +122,6 @@ mod imp {
             ),
         );
 
-        let menu = std::env::var("PLAY_KILLER_INGAME_MENU").as_deref() == Ok("1");
-        let menu_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if menu {
-            let open = menu_open.clone();
-            std::thread::spawn(move || {
-                use std::io::BufRead;
-                for line in std::io::stdin().lock().lines() {
-                    let Ok(line) = line else { break };
-                    match line.trim() {
-                        "menu 1" => open.store(true, std::sync::atomic::Ordering::Relaxed),
-                        "menu 0" => open.store(false, std::sync::atomic::Ordering::Relaxed),
-                        _ => {}
-                    }
-                }
-            });
-        }
         let parent = std::os::unix::process::parent_id();
         let mut engine = Mapper::new(profile);
         let tick = Duration::from_millis(2);
@@ -171,25 +130,11 @@ mod imp {
             if std::os::unix::process::parent_id() != parent {
                 break; // the launcher is gone
             }
-            let signals = pad_in.poll(&tuning);
-            let open = menu && menu_open.load(std::sync::atomic::Ordering::Relaxed);
-            if menu {
-                for sig in signals {
-                    if open || (sig.input == PadInput::Guide && !sig.repeat) {
-                        send_signal(sig);
-                    }
-                }
-            }
+            let _ = pad_in.poll(&tuning);
             let now = Instant::now();
             let dt = now.duration_since(last).as_secs_f32().min(0.05);
             last = now;
-            let mut frame = engine.update(&pad_in.state(), dt);
-            if open {
-                frame = Frame::default();
-            } else if menu {
-                // Guide belongs to the menu.
-                frame.pad.remove(&PadBtn::Guide);
-            }
+            let frame = engine.update(&pad_in.state(), dt);
             if let Some(p) = vpad.as_mut() {
                 let _ = p.apply(&frame);
                 for r in p.poll_rumble() {

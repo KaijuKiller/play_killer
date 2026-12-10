@@ -4,13 +4,6 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [1.0.0]
 
-- **In-game menu**, off unless switched on in Options: the controller's Guide button opens a
-  menu over a game running through Gamescope, to resume, change the volume, mute, switch the
-  sound output or microphone, or close the game. Only Guide opens it. Games started from the
-  10-foot UI now run through Gamescope when it's installed (Options › Gamescope (10-foot
-  UI)); the desktop UI uses it only when switched on for a game. While a game runs, the
-  controller no longer moves play_killer's menus behind it.
-
 - **On-screen keyboard** for every text box when you use a controller (A types, B deletes,
   X space, Y shift, Start done).
 - **Update check**, off unless switched on in Options: once a day it asks GitHub whether a
@@ -29,7 +22,9 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   non-Steam game, with its cover.
 - **GameMode, MangoHud and Gamescope** switches on each game's options page, with Gamescope's
   own options (`-f` by default). Missing tools stop the launch with the install command for
-  your distribution.
+  your distribution. Games started from the 10-foot UI run through Gamescope when it's
+  installed (Options › Gamescope (10-foot UI)).
+- While a game runs, the controller no longer moves play_killer's menus behind it.
 - **More emulators.** RetroArch, RPCS3, Cemu, Ryujinx (Ryubing), xemu, Azahar, melonDS,
   mGBA and DOSBox Staging are found when installed (Flatpak, package or AppImage), start
   their games full screen, and the ones with a fixed save folder have it as a save
