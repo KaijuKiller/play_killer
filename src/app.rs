@@ -137,6 +137,11 @@ pub enum AppEvent {
         game_id: String,
         result: Result<Option<PathBuf>, String>,
     },
+    /// The update check's answer; `manual` when the user just switched it on.
+    UpdateChecked {
+        result: Result<Option<crate::update::Release>, String>,
+        manual: bool,
+    },
     MapperStatus {
         game_id: String,
         result: Result<String, String>,
@@ -268,6 +273,7 @@ pub enum OptRow {
     SgdbKey,
     SgdbAuto,
     SgdbFetch,
+    Updates,
     Controller,
     Controls,
     Runners,
@@ -1058,6 +1064,8 @@ pub struct App {
     pub options_sel: usize,
     pub proton: ProtonState,
     pub covers: Option<CoverPicker>,
+    /// A newer play_killer the update check found.
+    pub update: Option<crate::update::Release>,
     /// The library is from a newer version or couldn't be opened: never save it.
     library_read_only: bool,
     /// The library file was backed up this session (before the first change).
@@ -1181,6 +1189,7 @@ impl App {
                 fetching: SOURCES.iter().map(|_| false).collect(),
             },
             covers: None,
+            update: None,
             library_read_only: loaded.read_only,
             library_backed_up: false,
             library_mtime,
@@ -1494,6 +1503,7 @@ impl App {
             v.extend([OptRow::SgdbKey, OptRow::SgdbAuto, OptRow::SgdbFetch]);
         }
         v.extend([
+            OptRow::Updates,
             OptRow::Controller,
             OptRow::Controls,
             OptRow::Runners,
@@ -1600,6 +1610,23 @@ impl App {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let _ = tx.send(f());
+        });
+    }
+
+    /// Looks for a newer play_killer when the update check is on and a day has passed since
+    /// the last look (`manual`: now, and say what was found).
+    pub fn check_updates(&mut self, manual: bool) {
+        if !self.settings.update_check {
+            return;
+        }
+        let due = library::now().saturating_sub(self.settings.update_checked)
+            >= crate::update::INTERVAL_SECS;
+        if !manual && !due {
+            return;
+        }
+        self.spawn(move || AppEvent::UpdateChecked {
+            result: crate::update::check().map_err(|e| e.to_string()),
+            manual,
         });
     }
 
@@ -3749,6 +3776,14 @@ impl App {
                 }
             }
             OptRow::SgdbAuto => self.settings.auto_covers = !self.settings.auto_covers,
+            OptRow::Updates => {
+                self.settings.update_check = !self.settings.update_check;
+                if self.settings.update_check {
+                    self.check_updates(true);
+                } else {
+                    self.update = None;
+                }
+            }
             OptRow::SgdbFetch => {
                 if fwd {
                     self.modal = None;
@@ -5402,6 +5437,36 @@ impl App {
                     if let Ok(p) = res {
                         c.thumbs.insert(url, p);
                     }
+                }
+            }
+            AppEvent::UpdateChecked { result, manual } => {
+                if !self.settings.update_check {
+                    return;
+                }
+                match result {
+                    Ok(r) => {
+                        self.settings.update_checked = library::now();
+                        self.save_settings();
+                        match (&r, manual) {
+                            (Some(rel), _) => self.toast(
+                                format!("play_killer {} is available: {}", rel.version, rel.url),
+                                false,
+                            ),
+                            (None, true) => self.toast(
+                                format!(
+                                    "play_killer {} is the newest version",
+                                    env!("CARGO_PKG_VERSION")
+                                ),
+                                false,
+                            ),
+                            (None, false) => {}
+                        }
+                        self.update = r;
+                    }
+                    Err(e) if manual => {
+                        self.toast(format!("Couldn't check for updates: {}", e), true)
+                    }
+                    Err(_) => {}
                 }
             }
             AppEvent::AutoCover { game_id, result } => {

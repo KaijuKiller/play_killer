@@ -121,6 +121,10 @@ pub struct Settings {
     pub proton_downloads: bool,
     pub steamgriddb: bool,
     pub steamgriddb_key: String,
+    /// Look for a newer play_killer on GitHub once a day (off unless switched on).
+    pub update_check: bool,
+    /// When that last happened (Unix time).
+    pub update_checked: u64,
     /// Fetch a cover from SteamGridDB for games added without one (needs the key).
     pub auto_covers: bool,
     pub controller: bool,
@@ -152,6 +156,8 @@ impl Default for Settings {
             steamgriddb: false,
             steamgriddb_key: String::new(),
             auto_covers: true,
+            update_check: false,
+            update_checked: 0,
             controller: true,
             ingame_remap: true,
             default_runner: None,

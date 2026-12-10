@@ -4,6 +4,8 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **Update check**, off unless switched on in Options: once a day it asks GitHub whether a
+  newer play_killer exists and tells you. It never downloads anything.
 - **Sorting, Recently played and hidden games.** Sort by name, last played, most played or
   recently added (Options); a *Recently played* list; *Hide from library* on a game's
   options page, with a *Hidden* list to find those games again.

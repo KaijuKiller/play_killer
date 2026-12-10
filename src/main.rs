@@ -32,6 +32,7 @@ mod theme;
 mod themecfg;
 mod tools;
 mod ui;
+mod update;
 mod vdev;
 
 use anyhow::Result;
@@ -103,6 +104,7 @@ fn main() -> Result<()> {
     if theme::no_color_env() {
         app.theme = theme::by_name("no-color");
     }
+    app.check_updates(false);
     if !theme_errors.is_empty() {
         app.error("Some theme files couldn't be read", theme_errors.join("\n"));
     }

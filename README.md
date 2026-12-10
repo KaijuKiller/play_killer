@@ -13,6 +13,7 @@ It never connects to a game store: you add your own installers and executables.
 - **Library grid.** Each game shows its name next to an icon. You can switch to **game boxes** (cover art) in Options.
 - **Categories.** Give games your own labels (Favorites, RPG, Co-op…); a game can have several. Pick them with **Categories** when adding or editing a game, and create, rename, reorder or delete them in Options › Categories….
 - **Sorting, recently played and hidden games.** Options › *Sort games by* lists games by name, last played, most played or recently added. **Recently played** (in the side menu and the 10-foot tabs) shows the last 12 games you played. **Hide from library** on a game's options page keeps a game but takes it out of every list; **Hidden** shows those games, and **Show in library** brings one back.
+- **Update check (off by default).** Options › *Check for updates* asks GitHub once a day whether a newer play_killer has been released and says so (with the release's link). It doesn't download or install anything; update the way you installed.
 - **Side menu (desktop UI).** Every game is listed on the left, grouped under All games, each category and Uncategorized. Click a heading or press Enter on it to fold or unfold that group (all are unfolded at first); **[ ]** step through categories, **F3** or **Ctrl+B** hides the menu. The grid beside it shows the chosen group.
 - **Category tabs (10-foot UI).** A tab row above the grid; **LB / RB** switch tabs.
 - **Images through `imgcat`** (the iTerm2 inline-image protocol) when the terminal supports it: iTerm2, WezTerm, Konsole, mintty, Rio, Tabby, Hyper…
@@ -518,5 +519,5 @@ play_killer is released under the [MIT License](LICENSE).
 
 Release binaries include third-party code under permissive licenses: Rust crates, plus SDL3 and liblzma, which are compiled into the portable build. The full texts are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); regenerate it with `scripts/third-party-licenses.sh`.
 
-play_killer is an independent project. It isn't affiliated with or endorsed by Valve, Steam, the Wine project, GloriousEggroll, SteamGridDB, Lutris or Heroic. Their names are used only to describe compatibility. play_killer doesn't include or redistribute Wine, Proton or any game; it downloads runners from their official release pages when you ask it to, and covers from SteamGridDB only once you've entered your own SteamGridDB key.
+play_killer is an independent project. It isn't affiliated with or endorsed by Valve, Steam, the Wine project, GloriousEggroll, SteamGridDB, Lutris or Heroic. Their names are used only to describe compatibility. play_killer doesn't include or redistribute Wine, Proton or any game; it downloads runners from their official release pages when you ask it to, covers from SteamGridDB only once you've entered your own SteamGridDB key, and asks GitHub for its newest version only if you switch on the update check.
 

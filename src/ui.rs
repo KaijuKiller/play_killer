@@ -4246,6 +4246,14 @@ fn opt_value(app: &App, row: OptRow) -> (String, String) {
                 "Off".into()
             },
         ),
+        OptRow::Updates => (
+            "Check for updates".into(),
+            match (&app.settings.update_check, &app.update) {
+                (false, _) => "Off · asks GitHub once a day when on".into(),
+                (true, Some(r)) => format!("On · {} available", r.version),
+                (true, None) => "On · daily".into(),
+            },
+        ),
         OptRow::SgdbFetch => ("  └ Fetch missing covers".into(), "Enter".into()),
         OptRow::Controller => (
             format!("Controller ({})", crate::controller::backend_name()),
