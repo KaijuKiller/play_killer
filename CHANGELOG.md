@@ -12,6 +12,9 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   Ubuntu 20.04 and newer) instead of 2.39.
 - **64-bit ARM builds** (aarch64) for the Raspberry Pi 4/5 with 64-bit Raspberry Pi OS and
   other ARM boards and handhelds.
+- **x86 emulation on ARM:** with FEX-Emu or Box64 installed, x86-64 Wine and Proton builds
+  run Windows games on ARM64 computers (GE-Proton 10+ in WoW64 mode, so no 32-bit libraries
+  are needed). Without one, play_killer explains what to install.
 - **.deb and .rpm packages** for Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora (including
   Atomic) and openSUSE, and AUR packages (`play_killer`, `play_killer-bin`). They install
   the controller udev rule and load `uinput` like the Arch package.

@@ -81,6 +81,15 @@ cd play_killer-<version>-x86_64 && ./play_killer
 
 To actually run Windows games you also need Wine (from your distribution's packages) or a Proton build. You can download those from inside play_killer: turn on Options › Proton downloads.
 
+### 64-bit ARM (Raspberry Pi 4/5 and other ARM computers)
+
+play_killer itself, Linux programs, Flatpak apps and emulators run natively. Windows games need an x86-64 Wine or Proton build (GE-Proton from the ↓ Proton menu works), started through an x86 emulator:
+
+- **[FEX-Emu](https://fex-emu.com)** (recommended): on Ubuntu, `sudo add-apt-repository ppa:fex-emu/fex`, install `fex-emu-armv8.2` (Raspberry Pi 5) or `fex-emu-armv8.0` (Pi 4), then run `FEXRootFSFetcher` once.
+- **[Box64](https://github.com/ptitSeb/box64)**: add Box86 for 32-bit Windows programs that don't use WoW64.
+
+play_killer finds the emulator when it is registered with the kernel (binfmt_misc), which both set up when installed from packages, and then lists x86-64 builds under "this PC". Proton needs that registration; a Wine runner also works through a `box64` or `FEXInterpreter` found on `PATH`. GE-Proton 10 and newer runs in WoW64 mode, so 32-bit programs need no extra libraries. Expect lower performance than on an x86 PC, and pick light games: a Raspberry Pi's GPU is the limit for most Windows games.
+
 ## Building
 
 Controller input uses **SDL3**. SDL3 is required for the 2nd-generation (2026) Steam Controller, and it also covers everything SDL2 handled.
@@ -400,6 +409,7 @@ Other environment variables:
 - `PLAY_KILLER_MAPPER_EXE=<path>` uses another binary as the in-game remapping helper (for testing).
 
 - `PLAY_KILLER_COLORS=256|truecolor` forces the colour depth.
+- `PLAY_KILLER_X86_EMU=fex|box64|none` overrides the x86 emulator detection on ARM.
 - `PLAY_KILLER_DISTRO=arch|steamos|debian|fedora|atomic|suse|other` picks which distribution's install commands fix suggestions show.
 
 Set `PLAY_KILLER_HOME=/some/dir` to keep all of this in one folder instead. `PLAY_KILLER_IMGCAT=1` or `0` forces image support detection on or off.

@@ -24,3 +24,4 @@ To install play_killer for your user (~/.local/bin + app-menu entry):
     ./install.sh                 (./install.sh --uninstall to remove)
 
 Install Wine with your package manager or enable "Proton downloads" in Options to run games.
+On 64-bit ARM, Windows games also need FEX-Emu or Box64 (see the README's ARM section).

@@ -227,6 +227,12 @@ pub fn needs_32bit_host(kind: RunnerKind, runner: &Path) -> bool {
 /// 32-bit Linux programs can start: the 32-bit C library loader is installed.
 /// (`PLAY_KILLER_LD32` points the check elsewhere, for testing.)
 pub fn host_has_lib32() -> bool {
+    if crate::runners::Arch::host() == crate::runners::Arch::Aarch64
+        && std::env::var_os("PLAY_KILLER_LD32").is_none()
+    {
+        // 32-bit x86 programs run only through the emulator (FEX's rootfs or Box86)
+        return crate::emu::x86().map(|e| e.i386).unwrap_or(false);
+    }
     let p = std::env::var_os("PLAY_KILLER_LD32")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/lib/ld-linux.so.2"));
@@ -317,7 +323,18 @@ pub struct Check<'a> {
 
 /// The clear "wrong CPU" problem for a runner built for another architecture.
 pub fn arch_problem(kind: RunnerKind, arch: crate::runners::Arch) -> Problem {
-    let host = crate::runners::Arch::host();
+    use crate::runners::Arch;
+    let host = Arch::host();
+    if host == Arch::Aarch64 && matches!(arch, Arch::X86_64 | Arch::X86) {
+        return Problem::err(
+            format!(
+                "This {} build is made for {} computers, and this ARM computer has no x86 emulator to run it",
+                kind.label(),
+                arch.long_label()
+            ),
+            crate::emu::install_hint(),
+        );
+    }
     Problem::err(
         format!(
             "This {} build is made for {} computers, but this PC is {} — it can't run here",
@@ -365,6 +382,21 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
         // Nothing else matters if the runner can't execute on this CPU at all.
         v.push(arch_problem(c.kind, a));
         return v;
+    }
+    if let Some(e) = crate::emu::x86().filter(|e| !e.binfmt) {
+        if c.kind == RunnerKind::Proton && c.arch.is_some_and(|a| a.emulated()) {
+            v.push(Problem::err(
+                format!(
+                    "Proton starts its x86-64 programs itself, so {} has to be registered with the kernel (binfmt_misc) — it isn't",
+                    e.kind.label()
+                ),
+                match e.kind {
+                    crate::emu::Kind::Fex => "Install FEX's binfmt support (Ubuntu's fex-emu packages include it; or run: sudo systemctl restart systemd-binfmt), then try again. A Wine runner works without it.",
+                    crate::emu::Kind::Box64 => "Rebuild/install Box64 with its binfmt file (make install puts it in /etc/binfmt.d) and run: sudo systemctl restart systemd-binfmt. A Wine runner works without it.",
+                },
+            ));
+            return v;
+        }
     }
 
     // --- the program to run (a bare name like `winecfg` is one of Wine's own programs)
@@ -996,6 +1028,9 @@ tmpfs /tmp tmpfs rw,nosuid,nodev,noexec 0 0
 
     #[test]
     fn wrong_cpu_is_blocked_and_explained() {
+        if crate::emu::x86().is_some() {
+            return; // x86 builds run here through the emulator
+        }
         let dir = std::env::temp_dir().join(format!("pk-cpu-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let other = if crate::runners::Arch::host() == crate::runners::Arch::Aarch64 {
@@ -1015,8 +1050,9 @@ tmpfs /tmp tmpfs rw,nosuid,nodev,noexec 0 0
         });
         assert_eq!(probs.len(), 1);
         assert!(
-            probs[0].what.contains("can't run here")
-                && probs[0].fix.contains("Installed Wine/Proton"),
+            (probs[0].what.contains("can't run here")
+                && probs[0].fix.contains("Installed Wine/Proton"))
+                || (probs[0].what.contains("no x86 emulator") && probs[0].fix.contains("FEX-Emu")),
             "{:?}",
             probs
         );

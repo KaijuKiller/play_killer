@@ -2275,7 +2275,7 @@ impl App {
             && g.runner_kind == RunnerKind::Wine
             && !marker.exists())
         .then(|| {
-            let mut c = std::process::Command::new(&g.runner);
+            let mut c = runners::wine_command(&g.runner);
             c.env("WINEPREFIX", &g.prefix)
                 .args([
                     "reg",
@@ -2664,7 +2664,7 @@ impl App {
             }
             Some(c)
         } else if g.runner_kind == RunnerKind::Wine && !g.prefix.join("system.reg").exists() {
-            let mut c = std::process::Command::new(&g.runner);
+            let mut c = runners::wine_command(&g.runner);
             c.args(["wineboot", "--init"]).env("WINEPREFIX", &g.prefix);
             let overrides = match std::env::var("WINEDLLOVERRIDES") {
                 Ok(v) if !v.is_empty() => format!("mscoree,mshtml=;{}", v),
@@ -6594,9 +6594,11 @@ exit 0
     /// No 32-bit libraries on the host (the GPD report: "lib/ld-linux.so.2: could not open"):
     /// GE-Proton with WoW64 support runs in WoW64 mode; older builds get a clear error for 32-bit programs.
     #[test]
-    #[cfg(target_arch = "x86_64")] // WoW64 mode only applies to x86-64 hosts
     fn proton_without_lib32() {
         use std::os::unix::fs::PermissionsExt;
+        if runners::Arch::host() != runners::Arch::X86_64 && crate::emu::x86().is_none() {
+            return; // x86 Proton can't run on this computer at all
+        }
         let app = test_app("lib32");
         let _env = env_lock();
         std::env::set_var("PLAY_KILLER_LD32", "/nonexistent/ld-linux.so.2");

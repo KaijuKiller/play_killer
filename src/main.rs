@@ -14,6 +14,7 @@ mod controls;
 mod diagnose;
 mod distro;
 mod downloads;
+mod emu;
 mod gamecfg;
 mod images;
 mod library;

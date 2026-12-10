@@ -67,9 +67,31 @@ impl Arch {
         }
     }
 
-    /// Can a build for `self` run on this computer?
+    /// Can a build for `self` run on this computer (natively or through an x86 emulator)?
     pub fn runs_here(self) -> bool {
-        Arch::runs_on(self, Arch::host())
+        Arch::runs_on(self, Arch::host()) || self.emulated()
+    }
+
+    /// Runs here only through an x86 emulator (FEX-Emu / Box64 on ARM64).
+    pub fn emulated(self) -> bool {
+        !Arch::runs_on(self, Arch::host())
+            && match self {
+                Arch::X86_64 => crate::emu::x86().is_some(),
+                Arch::X86 => crate::emu::x86().map(|e| e.i386).unwrap_or(false),
+                _ => false,
+            }
+    }
+
+    /// What this computer runs, for headings: "ARM64 / aarch64 + x86-64 through FEX-Emu".
+    pub fn host_label() -> String {
+        match crate::emu::x86() {
+            Some(e) => format!(
+                "{} + x86-64 through {}",
+                Arch::host().long_label(),
+                e.kind.label()
+            ),
+            None => Arch::host().long_label().to_string(),
+        }
     }
 
     pub fn runs_on(self, host: Arch) -> bool {
@@ -428,7 +450,7 @@ pub fn build_command(
     let mut cmd = match kind {
         RunnerKind::Native => unreachable!(),
         RunnerKind::Wine => {
-            let mut c = Command::new(runner);
+            let mut c = wine_command(runner);
             c.env("WINEPREFIX", prefix);
             c
         }
@@ -484,10 +506,25 @@ pub fn pe_is_32bit(exe: &Path) -> Option<bool> {
 /// The Proton build can run 32-bit programs without the host's 32-bit libraries
 /// (`PROTON_USE_WOW64=1`, GE-Proton 10 / Proton 10 and later).
 pub fn proton_supports_wow64(runner: &Path) -> bool {
-    Arch::host() == Arch::X86_64
+    (Arch::host() == Arch::X86_64 || crate::emu::x86().is_some())
         && fs::read(runner.join("proton"))
             .map(|b| b.windows(16).any(|w| w == b"PROTON_USE_WOW64"))
             .unwrap_or(false)
+}
+
+/// A command that starts a Wine binary: directly, or through the x86 emulator on an ARM
+/// computer where the emulator isn't registered with binfmt (`box64 /path/to/wine`).
+pub fn wine_command(wine: &Path) -> Command {
+    if let Some(bin) = crate::emu::x86()
+        .filter(|e| !e.binfmt)
+        .and_then(|e| e.bin.as_ref())
+        .filter(|_| elf_arch(wine).is_some_and(Arch::emulated))
+    {
+        let mut c = Command::new(bin);
+        c.arg(wine);
+        return c;
+    }
+    Command::new(wine)
 }
 
 pub fn requests_admin(exe: &Path) -> bool {

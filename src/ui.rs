@@ -2315,7 +2315,6 @@ fn draw_grouped_list(
     other_label: &str,
 ) {
     let t = app.theme;
-    let host = crate::runners::Arch::host();
     let mut display: Vec<Line<'static>> = Vec::new();
     let mut map: Vec<Option<usize>> = Vec::new();
     let header = |text: String, color: Color| {
@@ -2328,7 +2327,11 @@ fn draw_grouped_list(
     for (i, item) in items.into_iter().enumerate() {
         if i == 0 && compatible.first() == Some(&true) {
             display.push(header(
-                format!("── {} · this PC ({}) ──", host.long_label(), n_ok),
+                format!(
+                    "── {} · this PC ({}) ──",
+                    crate::runners::Arch::host_label(),
+                    n_ok
+                ),
                 t.ok,
             ));
             map.push(None);
