@@ -50,6 +50,13 @@ pub struct Game {
     /// For an emulator: the game file (disc image, ROM…) it starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rom: Option<PathBuf>,
+    /// Gamescope, MangoHud and GameMode for this game.
+    #[serde(skip_serializing_if = "is_default")]
+    pub tools: crate::tools::Tools,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 /// A folder or file holding a game's saves.

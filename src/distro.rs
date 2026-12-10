@@ -36,6 +36,9 @@ pub enum Pkg {
     Vulkan,
     /// The 32-bit libraries non-WoW64 Wine builds need.
     Lib32,
+    Gamescope,
+    MangoHud,
+    GameMode,
 }
 
 impl Family {
@@ -84,6 +87,11 @@ impl Family {
             (_, Flatpak) => "flatpak",
             (_, Winetricks) => "winetricks",
             (_, Wine) => "wine",
+            (_, Gamescope) => "gamescope",
+            (Arch | SteamOs, MangoHud) => "mangohud lib32-mangohud",
+            (_, MangoHud) => "mangohud",
+            (Arch | SteamOs, GameMode) => "gamemode lib32-gamemode",
+            (_, GameMode) => "gamemode",
             (Arch | SteamOs, Python) => "python",
             (_, Python) => "python3",
             (Arch | SteamOs, PythonFilelock) => "python-filelock",
@@ -193,6 +201,9 @@ pub fn install_for(f: Family, pkgs: &[Pkg]) -> String {
                     Pkg::Vulkan =>
                         "the Vulkan loader and your GPU's Vulkan driver (64- and 32-bit)",
                     Pkg::Lib32 => "the 32-bit (i386/i686) glibc, freetype and OpenGL libraries",
+                    Pkg::Gamescope => "Gamescope",
+                    Pkg::MangoHud => "MangoHud",
+                    Pkg::GameMode => "GameMode",
                 })
                 .collect::<Vec<_>>()
                 .join(", ")

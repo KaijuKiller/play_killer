@@ -1757,6 +1757,27 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
         let spans: Vec<Span<'static>> = match row {
             PageRow::Section(_) => vec![],
             PageRow::Info(s) => vec![Span::styled(s.clone(), dim.add_modifier(Modifier::ITALIC))],
+            PageRow::Tool(tool) => {
+                let on = g.tools.on(*tool);
+                let installed = crate::runners::which(tool.program()).is_some();
+                vec![
+                    Span::styled(
+                        if on { "[x] " } else { "[ ] " },
+                        Style::new().fg(if on { t.accent } else { t.dim }),
+                    ),
+                    Span::raw(tool.name()),
+                    Span::styled(format!("  {}", tool.about()), dim),
+                    Span::styled(
+                        if installed { "" } else { "  (not installed)" },
+                        Style::new().fg(t.danger),
+                    ),
+                ]
+            }
+            PageRow::GamescopeArgs => vec![
+                Span::styled("    Gamescope options  ", dim),
+                Span::styled(g.tools.gamescope_args(), Style::new().fg(t.white)),
+                Span::styled("  (Enter to change)", dim),
+            ],
             PageRow::Winecfg => vec![
                 Span::raw("Run winecfg"),
                 Span::styled(

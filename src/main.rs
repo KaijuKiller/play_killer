@@ -29,6 +29,7 @@ mod savescfg;
 mod sgdb;
 mod theme;
 mod themecfg;
+mod tools;
 mod ui;
 mod vdev;
 

@@ -77,6 +77,9 @@ pub enum PageRow {
     AddLaunch,
     /// A mod-loader DLL found next to the game (lower-case name without `.dll`).
     Loader(String),
+    /// Gamescope, MangoHud or GameMode on or off.
+    Tool(crate::tools::Tool),
+    GamescopeArgs,
     /// The folder mods are installed into.
     ModRoot,
     /// An installed mod (index into the load order).
@@ -149,6 +152,9 @@ pub enum GameText {
         id: String,
         index: usize,
     },
+    GamescopeArgs {
+        id: String,
+    },
 }
 
 /// Files picked on the game pages.
@@ -214,11 +220,13 @@ impl App {
         let mut v = Vec::new();
         match self.screen {
             Screen::GameOpts if g.runner_kind == RunnerKind::Native => {
+                tool_rows(g, &mut v);
                 v.push(PageRow::Section("Environment variables"));
                 v.extend((0..g.env.len()).map(PageRow::Env));
                 v.push(PageRow::AddEnv);
             }
             Screen::GameOpts => {
+                tool_rows(g, &mut v);
                 v.push(PageRow::Section("Tools"));
                 v.extend([PageRow::Winecfg, PageRow::Runtimes, PageRow::OpenPrefix]);
                 v.push(PageRow::Section("Environment variables"));
@@ -257,6 +265,38 @@ impl App {
             _ => {}
         }
         v
+    }
+
+    fn toggle_tool(&mut self, id: &str, t: crate::tools::Tool) {
+        let Some(g) = self.library.get_mut(id) else {
+            return;
+        };
+        g.tools.toggle(t);
+        let on = g.tools.on(t);
+        self.save_library();
+        let missing = on
+            && !(t == crate::tools::Tool::MangoHud
+                && self.library.get(id).is_some_and(|g| g.tools.gamescope))
+            && runners::which(t.program()).is_none();
+        if missing {
+            self.toast(
+                format!(
+                    "{} on — but it isn't installed: {}",
+                    t.name(),
+                    crate::distro::install(&[match t {
+                        crate::tools::Tool::GameMode => crate::distro::Pkg::GameMode,
+                        crate::tools::Tool::MangoHud => crate::distro::Pkg::MangoHud,
+                        crate::tools::Tool::Gamescope => crate::distro::Pkg::Gamescope,
+                    }])
+                ),
+                true,
+            );
+        } else {
+            self.toast(
+                format!("{} {}", t.name(), if on { "on" } else { "off" }),
+                false,
+            );
+        }
     }
 
     /// Opens the Proton options (`Screen::GameOpts`) or Mods page of the game on show.
@@ -433,6 +473,12 @@ impl App {
                     );
                 }
             }
+            PageRow::Tool(t) => self.toggle_tool(&id, t),
+            PageRow::GamescopeArgs => self.text_modal(
+                "Gamescope options (e.g. -f -W 2560 -H 1440 -r 60)",
+                g.tools.gamescope_args(),
+                GameText::GamescopeArgs { id },
+            ),
             PageRow::Env(i) => self.entry_text(PageRow::Env(i)),
             PageRow::AddEnv => self.text_modal(
                 "New variable (NAME=value)",
@@ -749,6 +795,16 @@ impl App {
             })
         };
         match t {
+            GameText::GamescopeArgs { id } => {
+                let v = value.trim().to_string();
+                let g = self.library.get_mut(&id)?;
+                g.tools.gamescope_args = if v == crate::tools::DEFAULT_GAMESCOPE_ARGS {
+                    String::new()
+                } else {
+                    v
+                };
+                self.save_library();
+            }
             GameText::Env { id, index } => {
                 let v = value.trim();
                 if v.is_empty() {
@@ -1365,6 +1421,15 @@ impl App {
                 format!("{}\n\n{}", e, dir.display()),
             ),
         }
+    }
+}
+
+/// The "Performance & overlay" rows: the three tools, and Gamescope's options when it's on.
+fn tool_rows(g: &Game, v: &mut Vec<PageRow>) {
+    v.push(PageRow::Section("Performance & overlay"));
+    v.extend(crate::tools::Tool::ALL.map(PageRow::Tool));
+    if g.tools.gamescope {
+        v.push(PageRow::GamescopeArgs);
     }
 }
 

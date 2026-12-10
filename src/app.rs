@@ -2582,6 +2582,11 @@ impl App {
                 arch,
             })
         };
+        let mut problems = problems;
+        if !installer {
+            let flatpak = native && crate::native::flatpak_id(exe, args).is_some();
+            problems.extend(g.tools.problems(flatpak));
+        }
         if problems
             .iter()
             .any(|p| p.severity == diagnose::Severity::Error)
@@ -2712,6 +2717,18 @@ impl App {
         }
         for e in &game_env {
             cmd.env(&e.key, &e.value);
+        }
+        if !installer && g.tools.any() {
+            cmd = g.tools.wrap(cmd);
+            env_notes.push(format!(
+                "started through {}",
+                crate::tools::Tool::ALL
+                    .iter()
+                    .filter(|t| g.tools.on(**t))
+                    .map(|t| t.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
         {
             use std::io::Write;
@@ -6816,7 +6833,31 @@ exit 0
         // Proton options: the button opens the page on its first selectable row.
         app.activate(Hit::GameOpts, false);
         assert_eq!(app.screen, Screen::GameOpts);
-        assert_eq!(app.page_rows()[app.page_sel], PageRow::Winecfg);
+        let gamemode = PageRow::Tool(crate::tools::Tool::GameMode);
+        assert_eq!(app.page_rows()[app.page_sel], gamemode);
+        // Gamescope: on, its options row appears; a launch needs it installed.
+        let gamescope = PageRow::Tool(crate::tools::Tool::Gamescope);
+        goto(&mut app, gamescope.clone());
+        app.dispatch(Action::Select);
+        assert!(app.library.get("m").unwrap().tools.gamescope);
+        goto(&mut app, PageRow::GamescopeArgs);
+        app.dispatch(Action::Select);
+        app.dispatch(Action::ClearLine);
+        type_text(&mut app, "-W 1280 -H 800");
+        assert_eq!(
+            app.library.get("m").unwrap().tools.gamescope_args,
+            "-W 1280 -H 800"
+        );
+        if runners::which("gamescope").is_none() {
+            let g = app.library.get("m").unwrap().clone();
+            let err = app.prepare_run(&g, &g.exe, "", false).err().unwrap();
+            assert!(err.iter().any(|p| p.what.contains("Gamescope")));
+            // Installers and tools don't go through it.
+            assert!(app.prepare_run(&g, &g.exe, "", true).is_ok());
+        }
+        goto(&mut app, gamescope);
+        app.dispatch(Action::Select);
+        assert!(!app.page_rows().contains(&PageRow::GamescopeArgs));
         goto(&mut app, PageRow::AddEnv);
         app.dispatch(Action::Select);
         type_text(&mut app, "1BAD=x");

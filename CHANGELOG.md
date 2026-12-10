@@ -4,6 +4,9 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **GameMode, MangoHud and Gamescope** switches on each game's options page, with Gamescope's
+  own options (`-f` by default). Missing tools stop the launch with the install command for
+  your distribution.
 - **More emulators.** RetroArch, RPCS3, Cemu, Ryujinx (Ryubing), xemu, Azahar, melonDS,
   mGBA and DOSBox Staging are found when installed (Flatpak, package or AppImage), start
   their games full screen, and the ones with a fixed save folder have it as a save

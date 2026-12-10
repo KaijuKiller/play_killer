@@ -365,9 +365,16 @@ Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller
 
 ![A game's Proton options: tools, environment variables and DLL overrides](docs/screenshots/gameopts.png)
 
-**Proton options** (called **Wine options** for games that use plain Wine):
+**Proton options** (called **Wine options** for games that use plain Wine, and **Linux options** for Linux programs) start with **Performance & overlay**, three switches for programs the game is started through (each must be installed; play_killer says how if it isn't):
+- **GameMode** (`gamemoderun`): asks the system for full CPU/GPU performance while you play.
+- **MangoHud**: an overlay with the frame rate, frame times and CPU/GPU load. A Flatpak app gets it through the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension instead of the `mangohud` program.
+- **Gamescope**: runs the game in its own compositor, for scaling, frame limits or HDR. **Gamescope options** are `-f` (full screen) unless you change them, e.g. `-f -W 2560 -H 1440 -r 60`. With MangoHud also on, the overlay runs inside Gamescope (`--mangoapp`).
+
+They apply to the game and its launch options, not to installers, winecfg or other tools. The game's log shows the full command.
+
+The rest of the page (Wine and Proton games):
 - **Run winecfg**: Wine's own settings for the game's prefix (Windows version, per-DLL overrides, drives, audio).
-- **Install runtimes…**: tick Visual C++ runtimes, `d3dcompiler_47`, `d3dx9`, XACT, .NET, XNA, PhysX or the core fonts and play_killer installs them into the prefix with [winetricks](https://github.com/Winetricks/winetricks) (it must be installed: `sudo pacman -S winetricks`). A Proton prefix has to exist first, so start the game or winecfg once.
+- **Install runtimes…**: tick Visual C++ runtimes, `d3dcompiler_47`, `d3dx9`, XACT, .NET, XNA, PhysX or the core fonts and play_killer installs them into the prefix with [winetricks](https://github.com/Winetricks/winetricks) (it must be installed with your package manager). A Proton prefix has to exist first, so start the game or winecfg once.
 - **Open prefix folder**: the prefix's `drive_c` in your file manager.
 - **Environment variables**: `NAME=value` pairs added to every launch, e.g. `DXVK_ASYNC=1`, `PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WOW64=0`.
 - **DLL overrides**: which copy of a DLL Wine loads: the game's, Wine's, either first, or none (`WINEDLLOVERRIDES`). ←→ changes the mode.
