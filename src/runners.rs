@@ -222,8 +222,25 @@ pub fn proton_dirs(paths: &Paths) -> Vec<(PathBuf, &'static str)> {
         (h.join(".local/share/Steam/compatibilitytools.d"), "Steam"),
         (h.join(".steam/steam/steamapps/common"), "Steam"),
         (h.join(".local/share/Steam/steamapps/common"), "Steam"),
+        // Debian's and Ubuntu's steam-installer package
+        (
+            h.join(".steam/debian-installation/compatibilitytools.d"),
+            "Steam",
+        ),
+        (
+            h.join(".steam/debian-installation/steamapps/common"),
+            "Steam",
+        ),
         (
             h.join(".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d"),
+            "Steam Flatpak",
+        ),
+        (
+            h.join(".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common"),
+            "Steam Flatpak",
+        ),
+        (
+            h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"),
             "Steam Flatpak",
         ),
         (h.join(".config/heroic/tools/proton"), "Heroic"),
@@ -300,9 +317,10 @@ pub fn detect(paths: &Paths) -> Vec<Runner> {
 /// What removing a runner would delete, or why it can't be removed from play_killer.
 pub fn removable_root(r: &Runner) -> Result<PathBuf, String> {
     let Some(base) = &r.base else {
-        return Err(
-            "Installed by your package manager — remove it with: sudo pacman -R wine".into(),
-        );
+        return Err(format!(
+            "Installed by your package manager — remove it with: {}",
+            crate::distro::remove("wine")
+        ));
     };
     if base.ends_with("steamapps/common") {
         return Err("Managed by Steam — uninstall it from Steam (Library → Tools)".into());
@@ -727,7 +745,7 @@ mod tests {
             RunnerKind::Wine
         ))
         .unwrap_err()
-        .contains("pacman"));
+        .contains("package manager"));
         let steam = t.join("steamapps/common");
         fs::create_dir_all(steam.join("Proton 9.0")).unwrap();
         assert!(removable_root(&runner(

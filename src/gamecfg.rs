@@ -1204,7 +1204,10 @@ impl App {
         let Some(tricks) = runners::which("winetricks") else {
             return self.error(
                 "winetricks isn't installed",
-                "play_killer uses winetricks to install runtimes. Install it with your package manager (Arch: sudo pacman -S winetricks), then try again.",
+                format!(
+                    "play_killer uses winetricks to install runtimes. Install it ({}), then try again.",
+                    crate::distro::install(&[crate::distro::Pkg::Winetricks])
+                ),
             );
         };
         let (wine, prefix) = match g.runner_kind {

@@ -891,7 +891,8 @@ fn run_prefix_init(
                         if t >= 120 { format!("{} minutes", t / 60) } else { format!("{} seconds", t) }
                     }),
                     fix: format!(
-                        "This Wine build appears to hang on your system. Try 'System wine' (sudo pacman -S wine) or a Kron4ek '…-wow64' build (press E to change the runner), then delete the half-made prefix: rm -rf '{}'",
+                        "This Wine build appears to hang on your system. Try 'System wine' ({}) or a Kron4ek '…-wow64' build (press E to change the runner), then delete the half-made prefix: rm -rf '{}'",
+                        crate::distro::install(&[crate::distro::Pkg::Wine]),
                         prefix.display()
                     ),
                 });

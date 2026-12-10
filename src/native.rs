@@ -396,7 +396,10 @@ pub fn preflight(exe: &Path, args: &str) -> Vec<Problem> {
             v.push(if name == "flatpak" {
                 Problem::err(
                     "Flatpak isn't installed",
-                    "Install it: sudo pacman -S flatpak — then install the app from Flathub.",
+                    format!(
+                        "Install it ({}), then install the app from Flathub.",
+                        crate::distro::install(&[crate::distro::Pkg::Flatpak])
+                    ),
                 )
             } else {
                 Problem::err(
@@ -467,7 +470,10 @@ pub fn preflight(exe: &Path, args: &str) -> Vec<Problem> {
     if is_appimage && !has_libfuse2() {
         v.push(Problem::warn(
             "Most AppImages need FUSE 2 (libfuse.so.2), which doesn't seem to be installed",
-            "Install it: sudo pacman -S fuse2. If the app still won't start, run it once from a terminal with --appimage-extract-and-run.",
+            format!(
+                "Install it: {}. If the app still won't start, run it once from a terminal with --appimage-extract-and-run.",
+                crate::distro::install(&[crate::distro::Pkg::Fuse2])
+            ),
         ));
     }
     v
@@ -483,13 +489,19 @@ pub fn explain(code: Option<i32>, log: &str) -> Vec<Problem> {
     {
         v.push(Problem::err(
             format!("A library the program needs is missing: {}", line.trim()),
-            "Install the package that provides it (pacman -F <library name> finds it), or use the app's Flatpak or AppImage instead.",
+            format!(
+                "Install the package that provides it ({} finds it), or use the app's Flatpak or AppImage instead.",
+                crate::distro::find_file(crate::distro::missing_library(line))
+            ),
         ));
     }
     if l.contains("libfuse.so.2") || l.contains("fuse: device not found") {
         v.push(Problem::err(
             "The AppImage couldn't start because FUSE 2 is missing",
-            "Install it: sudo pacman -S fuse2",
+            format!(
+                "Install it: {}",
+                crate::distro::install(&[crate::distro::Pkg::Fuse2])
+            ),
         ));
     }
     if l.contains("not installed") && l.contains("flatpak") || l.contains("error: app/") {

@@ -384,6 +384,7 @@ Other environment variables:
 - `PLAY_KILLER_MAPPER_EXE=<path>` uses another binary as the in-game remapping helper (for testing).
 
 - `PLAY_KILLER_COLORS=256|truecolor` forces the colour depth.
+- `PLAY_KILLER_DISTRO=arch|steamos|debian|fedora|atomic|suse|other` picks which distribution's install commands fix suggestions show.
 
 Set `PLAY_KILLER_HOME=/some/dir` to keep all of this in one folder instead. `PLAY_KILLER_IMGCAT=1` or `0` forces image support detection on or off.
 

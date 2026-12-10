@@ -237,7 +237,10 @@ pub fn lib32_problem(severity: Severity) -> Problem {
     Problem {
         severity,
         what: "This is a 32-bit Windows program, and this Wine/Proton build needs your system's 32-bit libraries to run it, but they aren't installed (/lib/ld-linux.so.2 is missing)".into(),
-        fix: "Easiest: switch the game to GE-Proton 10 or newer (from play_killer's Proton downloads), which play_killer runs in WoW64 mode, so no 32-bit libraries are needed. A WoW64 Wine build works too (Arch's wine package or a Kron4ek …-wow64 download). Or install the 32-bit libraries: on Arch, enable [multilib] in /etc/pacman.conf and install lib32-glibc plus the lib32 graphics driver (lib32-mesa / lib32-vulkan-radeon). Heroic avoids this by running Proton inside Valve's Steam Runtime.".into(),
+        fix: format!(
+            "Easiest: switch the game to GE-Proton 10 or newer (from play_killer's Proton downloads), which play_killer runs in WoW64 mode, so no 32-bit libraries are needed. A WoW64 Wine build works too (e.g. a Kron4ek …-wow64 download). Or install the 32-bit libraries: {}. Heroic avoids this by running Proton inside Valve's Steam Runtime.",
+            crate::distro::install(&[crate::distro::Pkg::Lib32])
+        ),
     }
 }
 
@@ -410,7 +413,10 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
             if !c.runner.is_file() {
                 v.push(Problem::err(
                     format!("The Wine runner is missing: {}", c.runner.display()),
-                    "Press E on the game and choose another Wine/Proton, or reinstall it (sudo pacman -S wine).",
+                    format!(
+                        "Press E on the game and choose another Wine/Proton, or reinstall it ({}).",
+                        crate::distro::install(&[crate::distro::Pkg::Wine])
+                    ),
                 ));
             } else if !access(c.runner, libc::X_OK) {
                 v.push(Problem::err(
@@ -439,7 +445,10 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
                 if crate::runners::which("python3").is_none() {
                     v.push(Problem::err(
                         "Proton is a Python program, but python3 isn't installed",
-                        "Install it: sudo pacman -S python",
+                        format!(
+                            "Install it: {}",
+                            crate::distro::install(&[crate::distro::Pkg::Python])
+                        ),
                     ));
                 }
                 match proton_wine(c.runner) {
@@ -554,11 +563,11 @@ pub fn preflight(c: &Check) -> Vec<Problem> {
 
 // ------------------------------------------------------------------ Proton's Python dependency
 
-/// Drop-in replacement for the `filelock` package, which GE-Proton imports but Arch doesn't
-/// install by default (python-filelock). Proton only uses `FileLock(path, timeout=-1)` as a
+/// Drop-in replacement for the `filelock` package, which GE-Proton imports but many
+/// distributions don't install by default. Proton only uses `FileLock(path, timeout=-1)` as a
 /// context manager.
 pub const FILELOCK_SHIM: &str = r#"# Minimal stand-in for the `filelock` package, provided by play_killer because
-# python-filelock isn't installed. Install it (sudo pacman -S python-filelock) to use the real one.
+# Python's filelock module isn't installed. Install it to use the real one.
 import fcntl
 import os
 
@@ -727,7 +736,10 @@ pub fn explain(
     if l.contains("no module named 'filelock'") {
         v.push(Problem::err(
             "Proton couldn't start: the Python module 'filelock' is missing",
-            "Install it: sudo pacman -S python-filelock",
+            format!(
+                "Install it: {}",
+                crate::distro::install(&[crate::distro::Pkg::PythonFilelock])
+            ),
         ));
     } else if l.contains("no module named") {
         v.push(Problem::err(
@@ -817,7 +829,11 @@ pub fn explain(
         let line = line_with("error while loading shared libraries");
         v.push(Problem::err(
             format!("A system library is missing: {}", line),
-            "Install the package that provides it. Non-WoW64 Wine builds also need 32-bit libraries: enable [multilib] in /etc/pacman.conf and install lib32-glibc lib32-gcc-libs lib32-freetype2 lib32-vulkan-icd-loader (or use a 'wow64' build).",
+            format!(
+                "Install the package that provides it ({} finds it). Non-WoW64 Wine builds also need 32-bit libraries: {} (or use a 'wow64' build).",
+                crate::distro::find_file(crate::distro::missing_library(&line)),
+                crate::distro::install(&[crate::distro::Pkg::Lib32])
+            ),
         ));
     }
     if l.contains("cannot open display")
@@ -832,7 +848,10 @@ pub fn explain(
     if l.contains("vkcreateinstance") || l.contains("required vulkan") || l.contains("no vulkan") {
         v.push(Problem::err(
             "DXVK/VKD3D couldn't use Vulkan",
-            "Install Vulkan drivers: sudo pacman -S vulkan-icd-loader lib32-vulkan-icd-loader plus vulkan-radeon / vulkan-intel / nvidia-utils (and their lib32- versions).",
+            format!(
+                "Install Vulkan drivers: {} (NVIDIA cards use the NVIDIA driver's Vulkan support instead of Mesa's radeon/intel drivers).",
+                crate::distro::install(&[crate::distro::Pkg::Vulkan])
+            ),
         ));
     }
     if l.contains("permission denied") && v.is_empty() {
@@ -854,7 +873,7 @@ pub fn explain(
         )),
         Some(127) => v.push(Problem::err(
             "Exit code 127: a required program wasn't found",
-            if kind == RunnerKind::Proton { "Proton needs python3 (sudo pacman -S python)." } else { "The Wine runner or one of its helper programs is missing — reinstall it." },
+            if kind == RunnerKind::Proton { format!("Proton needs python3 ({}).", crate::distro::install(&[crate::distro::Pkg::Python])) } else { "The Wine runner or one of its helper programs is missing — reinstall it.".into() },
         )),
         Some(134) | Some(139) | None => v.push(Problem::err(
             "The runner crashed",
@@ -889,7 +908,7 @@ pub fn explain_spawn(err: &std::io::Error, program: &Path, kind: RunnerKind) -> 
         ),
         std::io::ErrorKind::NotFound if program.exists() => Problem::err(
             format!("{} exists but its interpreter is missing", program.display()),
-            if kind == RunnerKind::Proton { "Proton needs python3: sudo pacman -S python".into() } else { "Reinstall this Wine build.".to_string() },
+            if kind == RunnerKind::Proton { format!("Proton needs python3: {}", crate::distro::install(&[crate::distro::Pkg::Python])) } else { "Reinstall this Wine build.".to_string() },
         ),
         std::io::ErrorKind::NotFound => Problem::err(format!("{} wasn't found", program.display()), "Press E and choose an installed Wine/Proton."),
         _ => Problem::err(format!("Couldn't start {}: {}", program.display(), err), "See the log, or try another runner."),
@@ -1046,7 +1065,7 @@ init: unable to load native steamclient library
     fn explains_common_failures() {
         let p = Path::new("/home/me/pfx");
         let e = explain_t(Some(1), "Traceback (most recent call last):\n  File \"proton\", line 12\nModuleNotFoundError: No module named 'filelock'\n", RunnerKind::Proton, p);
-        assert!(e[0].fix.contains("python-filelock"));
+        assert!(e[0].fix.contains("filelock"));
         let e = explain_t(
             Some(1),
             "wine: '/home/me/pfx' is not owned by you\n",

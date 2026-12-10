@@ -2,6 +2,15 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Install advice matches your distribution.** Fix suggestions (Wine, winetricks, Python,
+  filelock, Flatpak, FUSE 2, Vulkan, 32-bit libraries) now give the command for Arch,
+  SteamOS, Debian/Ubuntu/Mint/Raspberry Pi OS, Fedora, Fedora Atomic (rpm-ostree) and
+  openSUSE, and a plain description elsewhere. `PLAY_KILLER_DISTRO` overrides the detection.
+- Proton builds and Steam games are also found in Debian/Ubuntu's Steam location
+  (`~/.steam/debian-installation`) and in the Flatpak Steam library.
+
 ## [0.9.0]
 
 - **Linux programs, AppImages and Flatpak apps** can be added and launched: choose *Linux* as

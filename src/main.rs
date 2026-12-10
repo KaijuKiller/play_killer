@@ -12,6 +12,7 @@ mod config;
 mod controller;
 mod controls;
 mod diagnose;
+mod distro;
 mod downloads;
 mod gamecfg;
 mod images;

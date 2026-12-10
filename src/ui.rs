@@ -2591,7 +2591,10 @@ fn draw_installed_runners(f: &mut Frame, app: &mut App, info_area: Rect, list_ar
         rw(
             f,
             Paragraph::new(Span::styled(
-                "No Wine or Proton found. Install wine (sudo pacman -S wine) or turn on Proton downloads in ⚙ Options.",
+                format!(
+                    "No Wine or Proton found. Install Wine ({}) or turn on Proton downloads in ⚙ Options.",
+                    crate::distro::install(&[crate::distro::Pkg::Wine])
+                ),
                 Style::new().fg(t.dim),
             ))
             .wrap(Wrap { trim: true }),
