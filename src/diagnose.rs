@@ -744,7 +744,7 @@ pub fn explain(
     } else if l.contains("no module named") {
         v.push(Problem::err(
             format!("Proton couldn't start: {}", line_with("no module named")),
-            "Install the missing Python module (Arch packages are usually named python-<module>), or re-download this Proton.",
+            "Install the missing Python module with your package manager (often named python-<module> or python3-<module>), or re-download this Proton.",
         ));
     } else if l.contains("traceback (most recent call last)") && !l.contains("exec format error") {
         v.push(Problem::err(

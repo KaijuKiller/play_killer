@@ -6594,6 +6594,7 @@ exit 0
     /// No 32-bit libraries on the host (the GPD report: "lib/ld-linux.so.2: could not open"):
     /// GE-Proton with WoW64 support runs in WoW64 mode; older builds get a clear error for 32-bit programs.
     #[test]
+    #[cfg(target_arch = "x86_64")] // WoW64 mode only applies to x86-64 hosts
     fn proton_without_lib32() {
         use std::os::unix::fs::PermissionsExt;
         let app = test_app("lib32");
@@ -6642,7 +6643,9 @@ exit 0
             c.get_envs()
                 .any(|(k, v)| k == "PROTON_USE_WOW64" && v == Some(std::ffi::OsStr::new("1")))
         };
-        let p = app.prepare_run(&game, &exe, "", true).unwrap();
+        let p = app
+            .prepare_run(&game, &exe, "", true)
+            .unwrap_or_else(|e| panic!("{:?}", e));
         assert!(wow(&p.cmd), "WoW64 mode for the program");
         assert!(wow(p.init.as_ref().unwrap()), "and for creating the prefix");
         assert!(fs::read_to_string(&p.log).unwrap().contains("WoW64 mode"));

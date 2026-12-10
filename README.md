@@ -41,15 +41,33 @@ It never connects to a game store: you add your own installers and executables.
 
 Download the files from the project's [GitHub Releases](https://github.com/KaijuKiller/play_killer/releases) page.
 
-**Arch Linux package** (x86-64):
+Every build is for 64-bit PCs (x86-64) and 64-bit ARM (aarch64, e.g. a Raspberry Pi 4 or 5 with the 64-bit Raspberry Pi OS). The packages also install a udev rule and the `uinput` module setting used for controller access and in-game remapping; log out and back in once after the first install.
+
+**Debian, Ubuntu, Linux Mint, Pop!_OS, Raspberry Pi OS** (Debian 11+ / Ubuntu 20.04+):
+
+```bash
+sudo apt install ./play-killer_<version>-1_amd64.deb
+```
+
+(`…_arm64.deb` on ARM.)
+
+**Fedora, openSUSE** (and other RPM distributions):
+
+```bash
+sudo dnf install ./play_killer-<version>-1.x86_64.rpm
+```
+
+openSUSE: `sudo zypper install --allow-unsigned-rpm ./play_killer-<version>-1.x86_64.rpm`. Fedora Atomic (Silverblue, Kinoite, Bazzite): `rpm-ostree install ./play_killer-<version>-1.x86_64.rpm`, then restart. On ARM use the `.aarch64.rpm`.
+
+**Arch Linux, Manjaro, EndeavourOS, CachyOS:**
 
 ```bash
 sudo pacman -U play_killer-<version>-1-x86_64.pkg.tar.zst
 ```
 
-It also installs a udev rule and the `uinput` module setting used for controller access and in-game remapping. Log out and back in once after the first install.
+From the AUR: `play_killer` builds from source and `play_killer-bin` installs the prebuilt release (both x86-64 and aarch64), e.g. `yay -S play_killer-bin`. Or download `PKGBUILD` from the release and run `makepkg -si` in its folder; that build links Arch's `sdl3` package.
 
-**Portable build** (any x86-64 distro with glibc 2.39 or newer):
+**Portable build** (any distribution with glibc 2.31 or newer, including SteamOS, NixOS with nix-ld, and immutable systems):
 
 ```bash
 tar xzf play_killer-<version>-x86_64-portable.tar.gz
@@ -59,11 +77,9 @@ tar xzf play_killer-<version>-x86_64-portable.tar.gz
 cd play_killer-<version>-x86_64 && ./play_killer
 ```
 
-SDL3 is built in. Run `./install.sh` to install it for your user, and `./install.sh --udev` once for controller access and remapping.
+(`…-aarch64-portable.tar.gz` on ARM.) SDL3 is built in. Run `./install.sh` to install it for your user, and `./install.sh --udev` once for controller access and remapping.
 
-**From source with the PKGBUILD** (x86-64 or aarch64): download `PKGBUILD` from the release and run `makepkg -si` in its folder. That build links Arch's `sdl3` package.
-
-To actually run games you also need Wine (`sudo pacman -S wine`) or a Proton build. You can download those from inside play_killer: turn on Options › Proton downloads.
+To actually run Windows games you also need Wine (from your distribution's packages) or a Proton build. You can download those from inside play_killer: turn on Options › Proton downloads.
 
 ## Building
 
@@ -98,7 +114,7 @@ SDL2 and SDL3 export the same C symbols, so a single binary contains one or the 
 
 ### Controller permissions
 
-SDL reads Valve and Sony controllers directly through hidraw. That's how touchpads, rear paddles and the new Steam Controller's wireless dongle work. The Arch package installs `/usr/lib/udev/rules.d/70-play-killer-controllers.rules`, which grants this (and `/dev/uinput` access for in-game remapping) to the logged-in user. The portable build ships the same rule; install it with `./install.sh --udev`.
+SDL reads Valve and Sony controllers directly through hidraw. That's how touchpads, rear paddles and the new Steam Controller's wireless dongle work. The .deb, .rpm and Arch packages install `/usr/lib/udev/rules.d/70-play-killer-controllers.rules`, which grants this (and `/dev/uinput` access for in-game remapping) to the logged-in user. The portable build ships the same rule; install it with `./install.sh --udev`.
 
 ## Controls
 
@@ -165,7 +181,7 @@ play_killer can remap your controller **inside games**. You can give each game i
 The **Output preview** panel runs the profile live against your controller, so you can test it without starting a game.
 
 **Requirements:**
-- `/dev/uinput` access. The Arch package's udev rule grants it, and also loads the `uinput` module. For the portable build, run `./install.sh --udev`.
+- `/dev/uinput` access. The packages' udev rule grants it, and also loads the `uinput` module. For the portable build, run `./install.sh --udev`.
 - If the helper can't start, the game still launches with the real controller and play_killer tells you why.
 - Profiles are stored in `~/.config/play_killer/game_profiles/` (`default.json` plus one file per game).
 
@@ -413,7 +429,7 @@ cargo deny check
 
 `cargo deny check` verifies that every dependency's license is on the allow-list in `deny.toml`, and that none has a known security advisory.
 
-`scripts/package-portable.sh` builds the portable tarball from a release build. The GitHub workflows in `.github/workflows/` run the checks on every push, and on a `v*` tag they build and publish the release files.
+`scripts/build-portable.sh` builds the release binary on an old glibc (run it in an `ubuntu:20.04` container; `scripts/build-portable.sh aarch64` cross-builds for ARM), and `scripts/package-linux.sh` turns it into the portable tarball, `.deb` and `.rpm`. The GitHub workflows in `.github/workflows/` run the checks on every push; the Release workflow (started by hand) builds, install-tests and publishes the release files.
 
 ## License
 

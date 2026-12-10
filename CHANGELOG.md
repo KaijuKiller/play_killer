@@ -8,6 +8,13 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
   filelock, Flatpak, FUSE 2, Vulkan, 32-bit libraries) now give the command for Arch,
   SteamOS, Debian/Ubuntu/Mint/Raspberry Pi OS, Fedora, Fedora Atomic (rpm-ostree) and
   openSUSE, and a plain description elsewhere. `PLAY_KILLER_DISTRO` overrides the detection.
+- **Runs on many more distributions.** The portable build now needs glibc 2.31 (Debian 11,
+  Ubuntu 20.04 and newer) instead of 2.39.
+- **64-bit ARM builds** (aarch64) for the Raspberry Pi 4/5 with 64-bit Raspberry Pi OS and
+  other ARM boards and handhelds.
+- **.deb and .rpm packages** for Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora (including
+  Atomic) and openSUSE, and AUR packages (`play_killer`, `play_killer-bin`). They install
+  the controller udev rule and load `uinput` like the Arch package.
 - Proton builds and Steam games are also found in Debian/Ubuntu's Steam location
   (`~/.steam/debian-installation`) and in the Flatpak Steam library.
 

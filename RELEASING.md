@@ -1,7 +1,7 @@
 # Releasing play_killer
 
 These steps publish a release by hand. The optional **Release** workflow
-(`.github/workflows/release.yml`) can do steps 4–6 for you instead: open
+(`.github/workflows/release.yml`) can do steps 4–7 for you instead: open
 *Actions → Release → Run workflow* and enter the tag.
 
 1. **Version and changelog.** Set `version` in `Cargo.toml` and `pkgver` in
@@ -19,23 +19,35 @@ These steps publish a release by hand. The optional **Release** workflow
    git tag -a v0.5.0 -m "play_killer 0.5.0"
    git push origin main v0.5.0
    ```
-4. **Portable build** (x86-64, glibc 2.39+):
+4. **Linux builds** (portable tarball, `.deb`, `.rpm` for x86-64 and aarch64). The binary is
+   built on Ubuntu 20.04 (glibc 2.31) so it runs on older distributions too. With Docker:
    ```bash
-   cargo build --release --locked --features static-sdl
-   scripts/package-portable.sh        # → dist/play_killer-<version>-x86_64-portable.tar.gz
+   docker run --rm -v "$PWD":/src -w /src ubuntu:20.04 sh -c \
+     'apt-get update && apt-get install -y curl && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --target aarch64-unknown-linux-gnu &&
+      . ~/.cargo/env && cargo install --locked cargo-deb cargo-generate-rpm &&
+      scripts/build-portable.sh && scripts/package-linux.sh &&
+      scripts/build-portable.sh aarch64 && scripts/package-linux.sh aarch64'
    ```
-5. **PKGBUILD with checksum, and the Arch package** (on Arch):
+   → `dist/play_killer-<version>-{x86_64,aarch64}-portable.tar.gz`, `dist/play-killer_<version>-1_{amd64,arm64}.deb`,
+   `dist/play_killer-<version>-1.{x86_64,aarch64}.rpm`
+5. **PKGBUILDs with checksums, and the Arch package** (on Arch):
    ```bash
-   scripts/release-pkgbuild.sh        # → dist/PKGBUILD
+   scripts/release-pkgbuild.sh        # → dist/PKGBUILD and dist/aur/{play_killer,play_killer-bin}/
    cd dist && makepkg -f              # → play_killer-<version>-1-x86_64.pkg.tar.zst
    ```
 6. **Checksums.**
    ```bash
-   cd dist && sha256sum *.pkg.tar.zst *-portable.tar.gz PKGBUILD > SHA256SUMS
+   cd dist && sha256sum *.pkg.tar.zst *-portable.tar.gz *.deb *.rpm PKGBUILD > SHA256SUMS
    ```
 7. **GitHub release.** Create a release for the tag, paste the changelog
-   section as the notes, and upload: the `.pkg.tar.zst`, the portable
-   `.tar.gz`, `PKGBUILD`, `SHA256SUMS` and `THIRD_PARTY_LICENSES.md`.
+   section as the notes, and upload: the `.pkg.tar.zst`, both portable
+   `.tar.gz` files, the `.deb` and `.rpm` files, `PKGBUILD`, `SHA256SUMS` and
+   `THIRD_PARTY_LICENSES.md`.
+8. **AUR** (after the release is published, since `play_killer-bin` downloads
+   its files). For each of `play_killer` and `play_killer-bin`, the first time:
+   `git clone ssh://aur@aur.archlinux.org/<name>.git`. Then copy `PKGBUILD` and
+   `.SRCINFO` from `dist/aur/<name>/` into the clone, commit and push. The
+   Release workflow leaves the same files in its `aur` artifact.
 
 The first time only, set the repository name everywhere first:
 `scripts/set-repo.sh <owner>/<repo>`, and commit.

@@ -50,3 +50,58 @@ libc = "0.2"
 [profile.release]
 opt-level = 3
 strip = true
+
+# Debian/Ubuntu package: cargo deb --no-build (after the portable release build)
+[package.metadata.deb]
+name = "play-killer"
+maintainer = "kaijukiller"
+copyright = "kaijukiller"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+A terminal launcher for Windows games and applications (through Wine and Proton), \
+Linux programs, AppImages, Flatpak apps and emulators, with controller support, \
+save backups and cover art."""
+section = "games"
+priority = "optional"
+depends = "libc6 (>= 2.30)"
+recommends = "python3"
+suggests = "wine, winetricks, python3-filelock, flatpak"
+maintainer-scripts = "packaging/deb/"
+assets = [
+    ["target/release/play_killer", "usr/bin/", "755"],
+    ["packaging/play_killer.desktop", "usr/share/applications/", "644"],
+    ["packaging/play_killer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["packaging/70-play-killer-controllers.rules", "usr/lib/udev/rules.d/", "644"],
+    ["packaging/play-killer-uinput.conf", "usr/lib/modules-load.d/", "644"],
+    ["README.md", "usr/share/doc/play-killer/", "644"],
+    ["CHANGELOG.md", "usr/share/doc/play-killer/", "644"],
+    ["THIRD_PARTY_LICENSES.md", "usr/share/doc/play-killer/", "644"],
+]
+
+# Fedora/openSUSE package: cargo generate-rpm (after the portable release build)
+[package.metadata.generate-rpm]
+name = "play_killer"
+summary = "Terminal launcher for Windows games (Wine/Proton), Linux programs and emulators"
+license = "MIT"
+url = "https://github.com/KaijuKiller/play_killer"
+auto-req = "no"
+require-sh = true
+post_install_script = "modprobe uinput 2>/dev/null || :; udevadm control --reload-rules 2>/dev/null || :; udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc 2>/dev/null || :"
+post_uninstall_script = "udevadm control --reload-rules 2>/dev/null || :"
+assets = [
+    { source = "target/release/play_killer", dest = "/usr/bin/play_killer", mode = "755" },
+    { source = "packaging/play_killer.desktop", dest = "/usr/share/applications/play_killer.desktop", mode = "644" },
+    { source = "packaging/play_killer.svg", dest = "/usr/share/icons/hicolor/scalable/apps/play_killer.svg", mode = "644" },
+    { source = "packaging/70-play-killer-controllers.rules", dest = "/usr/lib/udev/rules.d/70-play-killer-controllers.rules", mode = "644" },
+    { source = "packaging/play-killer-uinput.conf", dest = "/usr/lib/modules-load.d/play-killer-uinput.conf", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/play_killer/README.md", mode = "644", doc = true },
+    { source = "CHANGELOG.md", dest = "/usr/share/doc/play_killer/CHANGELOG.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/play_killer/LICENSE", mode = "644", doc = true },
+    { source = "THIRD_PARTY_LICENSES.md", dest = "/usr/share/licenses/play_killer/THIRD_PARTY_LICENSES.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+glibc = ">= 2.30"
+
+[package.metadata.generate-rpm.recommends]
+python3 = "*"

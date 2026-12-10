@@ -1,0 +1,12 @@
+#!/bin/sh
+# Controller access (udev rules) and the uinput module for in-game remapping.
+set -e
+if [ "$1" = "configure" ]; then
+    modprobe uinput 2>/dev/null || true
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc 2>/dev/null || true
+    fi
+fi
+#DEBHELPER#
+exit 0
