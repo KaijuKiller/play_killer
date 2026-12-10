@@ -130,11 +130,20 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Reads the settings; a file that can't be read is kept as `settings.json.broken-<time>`
+    /// (so saving the defaults doesn't lose it) and the defaults are used.
     pub fn load(paths: &Paths) -> Settings {
-        fs::read_to_string(paths.settings_file())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let file = paths.settings_file();
+        let Ok(text) = fs::read_to_string(&file) else {
+            return Settings::default();
+        };
+        serde_json::from_str(&text).unwrap_or_else(|_| {
+            let _ = fs::rename(
+                &file,
+                file.with_extension(format!("json.broken-{}", crate::library::now())),
+            );
+            Settings::default()
+        })
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {

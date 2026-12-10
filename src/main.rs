@@ -146,7 +146,10 @@ fn cli_list() -> i32 {
         }
     };
     let lib = library::Library::load(&paths);
-    for g in &lib.games {
+    if let Some(n) = &lib.note {
+        eprintln!("play_killer: {n}");
+    }
+    for g in &lib.library.games {
         println!(
             "{}\t{}\t{}\t{}",
             g.id,

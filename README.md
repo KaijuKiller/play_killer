@@ -457,6 +457,7 @@ Before starting a game or installer, play_killer checks the setup. If something 
 | What | Where |
 |---|---|
 | Settings, library, controls | `~/.config/play_killer/{settings,library,controls}.json` |
+| Library backups (the last 10, one before the first change of each session) | `~/.config/play_killer/backups/library-<time>.json` |
 | Control presets | `~/.config/play_killer/controls/*.json` |
 | In-game profiles | `~/.config/play_killer/game_profiles/*.json` |
 | Mapper log | `~/.local/share/play_killer/logs/mapper.log` |
@@ -481,6 +482,9 @@ Other environment variables:
 Set `PLAY_KILLER_HOME=/some/dir` to keep all of this in one folder instead. `PLAY_KILLER_IMGCAT=1` or `0` forces image support detection on or off.
 
 Runners are also picked up from system `wine`, Steam (`compatibilitytools.d`, `steamapps/common/Proton*`), Lutris, and Heroic's tool folders.
+
+
+If `library.json` is ever damaged, play_killer keeps it as `library.json.broken-<time>`, loads the newest backup and tells you. A library saved by a newer play_killer is shown but not saved, so going back a version can't undo the newer one's changes. Changes made while another play_killer runs (for example `play_killer run` adding playtime) are picked up within a couple of seconds.
 
 ## How launching works
 

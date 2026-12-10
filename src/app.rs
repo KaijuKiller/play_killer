@@ -104,6 +104,10 @@ pub enum Hit {
     PageRow(usize),
 }
 
+fn library_mtime(paths: &Paths) -> Option<std::time::SystemTime> {
+    fs::metadata(paths.library_file()).ok()?.modified().ok()
+}
+
 /// Results from background threads.
 pub enum AppEvent {
     ReleasesFetched(usize, Result<Vec<Asset>, String>),
@@ -1042,6 +1046,13 @@ pub struct App {
     pub options_sel: usize,
     pub proton: ProtonState,
     pub covers: Option<CoverPicker>,
+    /// The library is from a newer version or couldn't be opened: never save it.
+    library_read_only: bool,
+    /// The library file was backed up this session (before the first change).
+    library_backed_up: bool,
+    /// When the library file last changed, as far as this session knows.
+    library_mtime: Option<std::time::SystemTime>,
+    library_checked: Instant,
     /// Games waiting for an automatic cover, fetched one at a time.
     cover_queue: VecDeque<String>,
     cover_busy: bool,
@@ -1112,11 +1123,13 @@ pub const IMG_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".ico", ".bmp"
 impl App {
     pub fn new(paths: Paths, tx: Sender<AppEvent>) -> App {
         let settings = Settings::load(&paths);
-        let library = Library::load(&paths);
+        let loaded = Library::load(&paths);
+        let library = loaded.library;
+        let library_mtime = library_mtime(&paths);
         let runners = runners::detect(&paths);
         let installed = downloads::load_installed(&paths);
         let images = Images::new(settings.image_mode, paths.cache.clone());
-        App {
+        let mut app = App {
             theme: theme::by_name(&settings.theme),
             ui_mode: settings.default_ui_mode,
             shelf: Shelf::All,
@@ -1156,6 +1169,10 @@ impl App {
                 fetching: SOURCES.iter().map(|_| false).collect(),
             },
             covers: None,
+            library_read_only: loaded.read_only,
+            library_backed_up: false,
+            library_mtime,
+            library_checked: Instant::now(),
             cover_queue: VecDeque::new(),
             cover_busy: false,
             cover_run: None,
@@ -1204,7 +1221,11 @@ impl App {
             paths,
             tx,
             quit: false,
+        };
+        if let Some(n) = loaded.note {
+            app.error("Your library", n);
         }
+        app
     }
 
     // ------------------------------------------------------------ helpers
@@ -1479,8 +1500,51 @@ impl App {
 
     pub(crate) fn save_library(&mut self) {
         self.library.sort();
+        if self.library_read_only {
+            return self.toast(
+                "Not saved: the library is read-only this session (see the message at start)",
+                true,
+            );
+        }
+        if !self.library_backed_up {
+            self.library_backed_up = true;
+            if let Err(e) = Library::backup(&self.paths) {
+                self.toast(format!("Could not back up the library: {}", e), true);
+            }
+        }
         if let Err(e) = self.library.save(&self.paths) {
             self.toast(format!("Could not save library: {}", e), true);
+        }
+        self.library_mtime = library_mtime(&self.paths);
+    }
+
+    /// Picks up changes another play_killer made to the library file (`play_killer run`
+    /// adding playtime while this one is open), checked every couple of seconds.
+    fn reload_library_if_changed(&mut self) {
+        if self.library_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.library_checked = Instant::now();
+        let m = library_mtime(&self.paths);
+        if m.is_none() || m == self.library_mtime {
+            return;
+        }
+        let text = match fs::read_to_string(self.paths.library_file()) {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        // A half-written or newer file is left alone; ours is saved over it only on a change.
+        let Ok(lib) = Library::parse(&text) else {
+            return;
+        };
+        if lib.version > library::LIBRARY_VERSION {
+            return;
+        }
+        self.library_mtime = m;
+        let sel = self.selected_game().map(|g| g.id.clone());
+        self.library = lib;
+        if let Some(id) = sel {
+            self.select_game_id(&id);
         }
     }
 
@@ -5372,6 +5436,7 @@ impl App {
 
     /// Housekeeping run once per frame.
     pub fn tick(&mut self) {
+        self.reload_library_if_changed();
         if let Some((_, t, err)) = &self.toast {
             let ttl = if *err { 8 } else { 4 };
             if t.elapsed() > Duration::from_secs(ttl) {
@@ -6447,6 +6512,32 @@ mod tests {
             }
         });
         addr
+    }
+
+    #[test]
+    fn library_changes_from_outside_are_picked_up() {
+        let mut app = test_app("reload");
+        app.library.games.push(Game {
+            id: "r".into(),
+            name: "R".into(),
+            ..Default::default()
+        });
+        app.save_library();
+        // Another play_killer (`run`) adds playtime.
+        std::thread::sleep(Duration::from_millis(20));
+        let mut other = Library::load(&app.paths).library;
+        other.games[0].playtime_secs = 99;
+        other.save(&app.paths).unwrap();
+        app.tick();
+        assert_eq!(app.library.games[0].playtime_secs, 0, "checked every 2 s");
+        app.library_checked = Instant::now() - Duration::from_secs(3);
+        app.tick();
+        assert_eq!(app.library.games[0].playtime_secs, 99);
+        // Read-only libraries aren't saved.
+        app.library_read_only = true;
+        app.library.games[0].playtime_secs = 1;
+        app.save_library();
+        assert_eq!(Library::load(&app.paths).library.games[0].playtime_secs, 99);
     }
 
     #[test]

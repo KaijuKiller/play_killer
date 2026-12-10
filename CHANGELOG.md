@@ -4,6 +4,11 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **Safer library.** The library file records its format version, the last 10 versions of
+  it are kept in `~/.config/play_killer/backups`, a damaged file is set aside and the newest
+  backup loaded (instead of starting empty), and a library from a newer play_killer is never
+  overwritten. A damaged settings file is also kept aside. Changes made by another
+  play_killer (such as `play_killer run`) show up in an open one.
 - **Start games from outside.** `play_killer run <game>` starts a game without the menus
   (playtime, backups and remapping included) and `play_killer --list` lists the library.
   Each game's options page can add it to your applications menu or to Steam as a

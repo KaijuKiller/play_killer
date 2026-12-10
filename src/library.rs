@@ -202,28 +202,170 @@ impl Game {
     }
 }
 
+/// The library file's format. Raise it (and add a step to `migrate`) when a change needs old
+/// files converted; fields that are only added don't need it.
+pub const LIBRARY_VERSION: u32 = 1;
+
+/// Automatic copies of the library kept in `config/backups`.
+pub const LIBRARY_BACKUPS: usize = 10;
+
+/// A loaded library, and what the user should be told about it.
+pub struct Loaded {
+    pub library: Library,
+    pub note: Option<String>,
+    /// Don't save: the file is from a newer version or couldn't be opened.
+    pub read_only: bool,
+}
+
+impl Loaded {
+    fn ok(library: Library) -> Loaded {
+        Loaded {
+            library,
+            note: None,
+            read_only: false,
+        }
+    }
+}
+
+fn backups_dir(paths: &Paths) -> PathBuf {
+    paths.config.join("backups")
+}
+
+/// The library backups, newest first.
+pub fn backups(paths: &Paths) -> Vec<PathBuf> {
+    let mut v: Vec<(u64, PathBuf)> = fs::read_dir(backups_dir(paths))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let t = n
+                .strip_prefix("library-")?
+                .strip_suffix(".json")?
+                .parse()
+                .ok()?;
+            Some((t, e.path()))
+        })
+        .collect();
+    v.sort_by_key(|e| std::cmp::Reverse(e.0));
+    v.into_iter().map(|(_, p)| p).collect()
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
+    /// The format version (0: files from before versions were recorded).
+    pub version: u32,
     pub games: Vec<Game>,
     /// Category labels in the user's order. Every label a game uses is listed here.
     pub categories: Vec<String>,
 }
 
 impl Library {
-    pub fn load(paths: &Paths) -> Library {
-        let mut lib: Library = fs::read_to_string(paths.library_file())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+    /// Reads the library. A missing file is an empty library. A file that can't be read is
+    /// kept under another name and the newest backup is used instead; `Loaded::note` says so.
+    pub fn load(paths: &Paths) -> Loaded {
+        let file = paths.library_file();
+        let text = match fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Loaded::ok(Library {
+                    version: LIBRARY_VERSION,
+                    ..Default::default()
+                })
+            }
+            Err(e) => {
+                // Unreadable (permissions…): don't touch it, and don't overwrite it later.
+                return Loaded {
+                    library: Library::default(),
+                    note: Some(format!("{} couldn't be opened: {}. Fix its permissions and restart play_killer; nothing is saved until then.", file.display(), e)),
+                    read_only: true,
+                };
+            }
+        };
+        match Library::parse(&text) {
+            Ok(lib) if lib.version > LIBRARY_VERSION => Loaded {
+                note: Some(format!(
+                    "Your library was saved by a newer play_killer (library format {}, this one knows {}). It's shown, but nothing is saved, so the newer version's changes aren't lost. Update play_killer to change it.",
+                    lib.version, LIBRARY_VERSION
+                )),
+                library: lib,
+                read_only: true,
+            },
+            Ok(lib) => Loaded::ok(lib),
+            Err(e) => {
+                let kept = file.with_extension(format!("json.broken-{}", now()));
+                let _ = fs::rename(&file, &kept);
+                let backup = backups(paths)
+                    .into_iter()
+                    .find_map(|b| Some((Library::parse(&fs::read_to_string(&b).ok()?).ok()?, b)));
+                let note = match &backup {
+                    Some((_, b)) => format!(
+                        "The library file couldn't be read ({}). It was kept as {}, and the backup {} was loaded instead.",
+                        e,
+                        kept.display(),
+                        b.display()
+                    ),
+                    None => format!(
+                        "The library file couldn't be read ({}), and there's no backup of it. It was kept as {}; play_killer starts with an empty library.",
+                        e,
+                        kept.display()
+                    ),
+                };
+                let mut library = backup.map(|(l, _)| l).unwrap_or_default();
+                library.version = library.version.max(LIBRARY_VERSION);
+                Loaded {
+                    library,
+                    note: Some(note),
+                    read_only: false,
+                }
+            }
+        }
+    }
+
+    /// Parses a library file's text and brings it up to the current format.
+    pub fn parse(text: &str) -> Result<Library> {
+        let mut lib: Library = serde_json::from_str(text)?;
+        lib.migrate();
         lib.sort();
-        lib
+        Ok(lib)
+    }
+
+    /// Converts a library from an older format, one version at a time.
+    fn migrate(&mut self) {
+        if self.version > LIBRARY_VERSION {
+            return;
+        }
+        // 0 → 1: the version is recorded; nothing else changed.
+        if self.version == 0 {
+            self.version = 1;
+        }
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let tmp = paths.library_file().with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         fs::rename(tmp, paths.library_file())?;
+        Ok(())
+    }
+
+    /// Copies the library file as it is now into the backups folder, keeping the newest
+    /// `LIBRARY_BACKUPS`. Done before the first change of each session.
+    pub fn backup(paths: &Paths) -> Result<()> {
+        let file = paths.library_file();
+        if !file.is_file() {
+            return Ok(());
+        }
+        let dir = backups_dir(paths);
+        fs::create_dir_all(&dir)?;
+        let mut t = now();
+        while dir.join(format!("library-{t}.json")).exists() {
+            t += 1;
+        }
+        fs::copy(&file, dir.join(format!("library-{t}.json")))?;
+        for old in backups(paths).into_iter().skip(LIBRARY_BACKUPS) {
+            let _ = fs::remove_file(old);
+        }
         Ok(())
     }
 
@@ -457,6 +599,66 @@ pub fn split_args(s: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn tmp_paths(tag: &str) -> Paths {
+        let root = std::env::temp_dir().join(format!("pk-lib-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+            cache: root.join("cache"),
+        }
+    }
+
+    #[test]
+    fn library_versions_backups_and_damage() {
+        let p = tmp_paths("ver");
+        // Missing: empty, current version.
+        let l = Library::load(&p);
+        assert!(l.note.is_none() && !l.read_only);
+        assert_eq!(l.library.version, LIBRARY_VERSION);
+
+        // A file from before versions: migrated.
+        fs::write(p.library_file(), r#"{"games":[{"id":"a","name":"A"}]}"#).unwrap();
+        let l = Library::load(&p);
+        assert_eq!(l.library.version, 1);
+        assert_eq!(l.library.games[0].name, "A");
+
+        // Backups: one per call, newest first, at most LIBRARY_BACKUPS.
+        for _ in 0..LIBRARY_BACKUPS + 2 {
+            Library::backup(&p).unwrap();
+        }
+        assert_eq!(backups(&p).len(), LIBRARY_BACKUPS);
+
+        // Damaged: kept aside, the newest backup loaded, with a note.
+        fs::write(p.library_file(), "{\"games\": [").unwrap();
+        let l = Library::load(&p);
+        assert_eq!(l.library.games.len(), 1);
+        assert!(l.note.as_deref().unwrap().contains("backup"));
+        assert!(!p.library_file().exists());
+        let kept = fs::read_dir(&p.config).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("library.json.broken-")
+        });
+        assert!(kept);
+
+        // From a newer version: shown but read-only.
+        fs::write(p.library_file(), r#"{"version":99,"games":[]}"#).unwrap();
+        let l = Library::load(&p);
+        assert!(l.read_only);
+        assert!(l.note.unwrap().contains("newer"));
+
+        // Damaged with no backup: empty, with a note.
+        let q = tmp_paths("nobackup");
+        fs::write(q.library_file(), "nonsense").unwrap();
+        let l = Library::load(&q);
+        assert!(l.library.games.is_empty());
+        assert!(l.note.unwrap().contains("no backup"));
+        let _ = fs::remove_dir_all(p.config.parent().unwrap());
+        let _ = fs::remove_dir_all(q.config.parent().unwrap());
+    }
+
     #[test]
     fn categories() {
         let g = |name: &str, cats: &[&str]| Game {
@@ -468,6 +670,7 @@ mod tests {
         let mut lib = Library {
             games: vec![g("b", &["RPG", "Favorites"]), g("a", &["rpg"]), g("c", &[])],
             categories: vec!["Favorites".into()],
+            ..Default::default()
         };
         lib.sort();
         assert_eq!(
