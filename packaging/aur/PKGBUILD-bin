@@ -13,7 +13,7 @@ depends=('glibc' 'gcc-libs')
 optdepends=('wine: run games with system Wine'
             'python: required by Proton builds'
             'python-filelock: used by GE-Proton (play_killer ships a fallback)'
-            'winetricks: install Windows runtimes into prefixes'
+            'cabextract: needed by the built-in winetricks for most runtimes'
             'flatpak: run Flatpak apps and emulators')
 provides=("$_name")
 conflicts=("$_name")

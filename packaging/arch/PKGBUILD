@@ -11,6 +11,7 @@ makedepends=('cargo')
 optdepends=('wine: run games with system Wine'
             'python: required by Proton builds'
             'python-filelock: used by GE-Proton (play_killer ships a fallback)'
+            'cabextract: needed by the built-in winetricks for most runtimes'
             'wezterm: terminal with imgcat image support'
             'konsole: terminal with imgcat image support')
 options=('!lto')

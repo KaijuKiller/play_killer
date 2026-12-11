@@ -29,4 +29,9 @@ rm -f "$tmp"
 sed -n '1,/lawyers\./p' "$lzma/xz-5.2/COPYING" > "${tmp}.x"
 section "liblzma from XZ Utils (public domain)" "Statically linked to unpack .tar.xz Wine/Proton downloads. Only liblzma (public domain) is built; none of XZ Utils' GPL/LGPL files are used." "${tmp}.x"
 rm -f "${tmp}.x"
+
+wt=vendor/winetricks
+wtver=$(sed -n 's/^WINETRICKS_VERSION=//p' "$wt/winetricks" | head -n 1)
+printf '\n## Programs built into the binary\n' >> "$out"
+section "winetricks $wtver (LGPL 2.1 or later)" "The winetricks script from https://github.com/Winetricks/winetricks (release $wtver), included unmodified. play_killer writes it to its data folder and runs it to install runtimes into game prefixes. The script is its own source code; this copy is also in the play_killer repository at vendor/winetricks/." "$wt/COPYING"
 echo "wrote $out ($(wc -l < "$out") lines)"

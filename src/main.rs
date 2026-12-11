@@ -35,6 +35,7 @@ mod tools;
 mod ui;
 mod update;
 mod vdev;
+mod winetricks;
 
 use anyhow::Result;
 use app::{Action, App};

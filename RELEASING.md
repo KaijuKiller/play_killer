@@ -6,6 +6,12 @@ These steps publish a release by hand. The optional **Release** workflow
 
 1. **Version and changelog.** Set `version` in `Cargo.toml` and `pkgver` in
    `packaging/arch/PKGBUILD`, and add a section to `CHANGELOG.md`.
+   If [winetricks](https://github.com/Winetricks/winetricks/releases) has a newer release than
+   the one built in (`WINETRICKS_VERSION` in `vendor/winetricks/winetricks`), update it, which
+   also regenerates `THIRD_PARTY_LICENSES.md`:
+   ```bash
+   scripts/update-winetricks.sh 20260125   # the new release's tag
+   ```
 2. **Checks.**
    ```bash
    cargo fmt --check

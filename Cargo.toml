@@ -64,8 +64,8 @@ save backups and cover art."""
 section = "games"
 priority = "optional"
 depends = "libc6 (>= 2.30)"
-recommends = "python3"
-suggests = "wine, winetricks, python3-filelock, flatpak"
+recommends = "python3, cabextract"
+suggests = "wine, python3-filelock, flatpak"
 maintainer-scripts = "packaging/deb/"
 assets = [
     ["target/release/play_killer", "usr/bin/", "755"],
@@ -105,3 +105,4 @@ glibc = ">= 2.30"
 
 [package.metadata.generate-rpm.recommends]
 python3 = "*"
+cabextract = "*"

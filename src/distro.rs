@@ -27,7 +27,10 @@ pub enum Family {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pkg {
     Wine,
-    Winetricks,
+    /// Unpacks .cab files; winetricks needs it for most runtimes.
+    Cabextract,
+    /// A downloader for winetricks (it also takes wget or aria2c).
+    Curl,
     Python,
     PythonFilelock,
     Flatpak,
@@ -85,7 +88,8 @@ impl Family {
         Some(match (self, p) {
             (Other, _) => return None,
             (_, Flatpak) => "flatpak",
-            (_, Winetricks) => "winetricks",
+            (_, Cabextract) => "cabextract",
+            (_, Curl) => "curl",
             (_, Wine) => "wine",
             (_, Gamescope) => "gamescope",
             (Arch | SteamOs, MangoHud) => "mangohud lib32-mangohud",
@@ -193,7 +197,8 @@ pub fn install_for(f: Family, pkgs: &[Pkg]) -> String {
             pkgs.iter()
                 .map(|p| match p {
                     Pkg::Wine => "Wine",
-                    Pkg::Winetricks => "winetricks",
+                    Pkg::Cabextract => "cabextract",
+                    Pkg::Curl => "curl",
                     Pkg::Python => "Python 3",
                     Pkg::PythonFilelock => "Python's filelock module",
                     Pkg::Flatpak => "Flatpak",

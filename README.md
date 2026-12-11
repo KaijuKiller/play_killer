@@ -390,7 +390,7 @@ They apply to the game and its launch options, not to installers, winecfg or oth
 
 The rest of the page (Wine and Proton games):
 - **Run winecfg**: Wine's own settings for the game's prefix (Windows version, per-DLL overrides, drives, audio).
-- **Install runtimes…**: tick Visual C++ runtimes, `d3dcompiler_47`, `d3dx9`, XACT, .NET, XNA, PhysX or the core fonts and play_killer installs them into the prefix with [winetricks](https://github.com/Winetricks/winetricks) (it must be installed with your package manager). A Proton prefix has to exist first, so start the game or winecfg once.
+- **Install runtimes…**: tick Visual C++ runtimes, `d3dcompiler_47`, `d3dx9`, XACT, .NET, XNA, PhysX or the core fonts and play_killer installs them into the prefix with [winetricks](https://github.com/Winetricks/winetricks). A copy of winetricks is built into play_killer, so you don't need to install it; a newer winetricks from your package manager is used instead if you have one. winetricks needs `cabextract` for most runtimes, and play_killer tells you how to install it if it's missing. The runtimes themselves are downloaded from Microsoft, so this needs internet. A Proton prefix has to exist first, so start the game or winecfg once.
 - **Open prefix folder**: the prefix's `drive_c` in your file manager.
 - **Environment variables**: `NAME=value` pairs added to every launch, e.g. `DXVK_ASYNC=1`, `PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WOW64=0`.
 - **DLL overrides**: which copy of a DLL Wine loads: the game's, Wine's, either first, or none (`WINEDLLOVERRIDES`). ←→ changes the mode.

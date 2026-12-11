@@ -1305,15 +1305,38 @@ impl App {
                 false,
             );
         }
-        let Some(tricks) = runners::which("winetricks") else {
+        let missing = crate::winetricks::missing_helpers(|c| runners::which(c).is_some());
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing
+                .iter()
+                .map(|p| match p {
+                    crate::distro::Pkg::Cabextract => "cabextract",
+                    _ => "a downloader (curl, wget or aria2c)",
+                })
+                .collect();
             return self.error(
-                "winetricks isn't installed",
+                &format!("winetricks needs {}", names.join(" and ")),
                 format!(
-                    "play_killer uses winetricks to install runtimes. Install it ({}), then try again.",
-                    crate::distro::install(&[crate::distro::Pkg::Winetricks])
+                    "Most runtimes come as .cab files that winetricks unpacks with cabextract, and it downloads them from Microsoft. Install {} ({}), then try again.",
+                    names.join(" and "),
+                    crate::distro::install(&missing)
                 ),
             );
-        };
+        }
+        let tricks =
+            match crate::winetricks::choose(runners::which("winetricks"), &self.paths.bin()) {
+                Ok(t) => t,
+                Err(e) => {
+                    return self.error(
+                        "Couldn't set up winetricks",
+                        format!(
+                            "play_killer writes its built-in winetricks to {} and couldn't: {}",
+                            self.paths.bin().display(),
+                            e
+                        ),
+                    )
+                }
+            };
         let (wine, prefix) = match g.runner_kind {
             RunnerKind::Native => return,
             RunnerKind::Wine => (Some(g.runner.clone()), g.prefix.clone()),
@@ -1385,6 +1408,22 @@ impl App {
         if std::env::var_os("WINEDEBUG").is_none() {
             cmd.env("WINEDEBUG", "fixme-all");
         }
+        // Proton's WoW64 mode (PROTON_USE_WOW64=1) is WINEARCH=wow64 for its wine. Games get it
+        // when the system has no 32-bit libraries; winetricks runs Proton's wine directly, so
+        // it needs the same, or every Wine call fails on the missing /lib/ld-linux.so.2.
+        let asks_wow64 = g
+            .env
+            .iter()
+            .any(|e| e.key == "PROTON_USE_WOW64" && e.value == "1")
+            || std::env::var_os("PROTON_USE_WOW64").is_some_and(|v| v == "1");
+        let wow64 = g.runner_kind == RunnerKind::Proton
+            && runners::proton_supports_wow64(&g.runner)
+            && (asks_wow64
+                || (!diagnose::host_has_lib32()
+                    && diagnose::needs_32bit_host(g.runner_kind, &g.runner)));
+        if wow64 {
+            cmd.env("WINEARCH", "wow64");
+        }
         for e in g.env.iter().filter(|e| library::env_key_ok(&e.key)) {
             cmd.env(&e.key, &e.value);
         }
@@ -1393,11 +1432,12 @@ impl App {
             let mut l = &log;
             let _ = writeln!(
                 l,
-                "# play_killer {} — winetricks for {}\n# command: WINEPREFIX={} WINE={} {} -q {}\n#",
+                "# play_killer {} — winetricks for {}\n# command: WINEPREFIX={} WINE={}{} {} -q {}\n#",
                 env!("CARGO_PKG_VERSION"),
                 g.name,
                 prefix.display(),
                 wine.display(),
+                if wow64 { " WINEARCH=wow64" } else { "" },
                 tricks.display(),
                 verbs.join(" ")
             );

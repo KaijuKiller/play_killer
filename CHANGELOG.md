@@ -4,6 +4,14 @@ All notable changes to play_killer. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+- **winetricks is built in.** Installing runtimes (Visual C++, DirectX, .NET…) no longer needs
+  a winetricks package: play_killer includes winetricks 20260125 and uses it unless your
+  package manager's winetricks is newer. If `cabextract` (or a downloader) is missing, it says
+  how to install it before starting, instead of winetricks failing in the log. The packages now
+  recommend `cabextract`.
+- Installing runtimes into a Proton game's prefix works on systems without 32-bit libraries:
+  winetricks now uses Proton's WoW64 mode there, as games already did. Before, every Wine call
+  failed with "/lib/ld-linux.so.2: could not open".
 - The offline version's `OFFLINE.txt` offers the exact source code of the included GE-Proton on
   request, for three years, next to the link to its upstream source.
 
