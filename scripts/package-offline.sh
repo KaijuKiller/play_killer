@@ -8,6 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 tag=${1:?usage: scripts/package-offline.sh <GE-Proton release, e.g. GE-Proton11-17>}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+home=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 arch=x86_64
 portable="dist/play_killer-$version-$arch-portable.tar.gz"
 [ -f "$portable" ] || { echo "build $portable first (scripts/package-linux.sh)" >&2; exit 1; }
@@ -41,6 +42,6 @@ runners="$stage/$out/play_killer_data/data/runners/proton"
 mkdir -p "$runners"
 tar xzf "$cache/$name.tar.gz" -C "$runners"
 ls "$runners"/*/proton >/dev/null 2>&1 || { echo "unexpected layout in $name.tar.gz (no <folder>/proton)" >&2; exit 1; }
-sed "s/@VERSION@/$version/g; s/@PROTON@/$tag/g; s|@REPO@|$repo|g" packaging/OFFLINE.txt > "$stage/$out/OFFLINE.txt"
+sed "s/@VERSION@/$version/g; s/@PROTON@/$tag/g; s|@REPO@|$repo|g; s|@HOME@|$home|g" packaging/OFFLINE.txt > "$stage/$out/OFFLINE.txt"
 tar --owner=0 --group=0 -czf "dist/$out.tar.gz" -C "$stage" "$out"
 echo "dist/$out.tar.gz"

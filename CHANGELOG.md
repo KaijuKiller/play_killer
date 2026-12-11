@@ -2,6 +2,11 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- The offline version's `OFFLINE.txt` offers the exact source code of the included GE-Proton on
+  request, for three years, next to the link to its upstream source.
+
 ## [1.0.1]
 
 - Updated ratatui, the library that draws the screens, to 0.30. This also updates `lru`, a

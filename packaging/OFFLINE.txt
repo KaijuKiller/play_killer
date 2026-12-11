@@ -25,3 +25,7 @@ by GloriousEggroll, included here unmodified. Its components are under their own
 (Wine: LGPL 2.1 or later), which are in its folder. The source code is at
     @REPO@
 (release @PROTON@: @REPO@/releases/tag/@PROTON@)
+If you'd rather get the exact source code of the included @PROTON@ (with all its
+components at the versions built here) from play_killer, ask in an issue at
+    @HOME@/issues
+and it will be provided. This offer is valid for three years from this release.

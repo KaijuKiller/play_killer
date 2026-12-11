@@ -93,7 +93,7 @@ tar xzf play_killer-<version>-x86_64-offline.tar.gz
 cd play_killer-<version>-x86_64-offline && ./play_killer
 ```
 
-The included Proton shows up as a runner when you add a game. `./install.sh` also copies it to `~/.local/share/play_killer/runners/proton/` for the installed play_killer. `OFFLINE.txt` in the folder says which GE-Proton release it is and where its source code is.
+The included Proton shows up as a runner when you add a game. `./install.sh` also copies it to `~/.local/share/play_killer/runners/proton/` for the installed play_killer. `OFFLINE.txt` in the folder says which GE-Proton release it is and where its source code is. If you'd rather get the exact source code of an included GE-Proton from this project, ask in an [issue](https://github.com/KaijuKiller/play_killer/issues) and it will be provided; this offer is valid for three years from each release that includes it.
 
 ### 64-bit ARM (Raspberry Pi 4/5 and other ARM computers)
 
