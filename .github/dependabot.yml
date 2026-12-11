@@ -18,3 +18,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # The @1.93 here is the minimum Rust version the MSRV job checks, not an action version.
+      - dependency-name: dtolnay/rust-toolchain

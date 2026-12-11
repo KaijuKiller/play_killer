@@ -3493,7 +3493,7 @@ SOFTWARE.
 
 Used by:
 - [adler2 2.0.1](https://github.com/oyvindln/adler2)
-- [anyhow 1.0.104](https://github.com/dtolnay/anyhow)
+- [anyhow 1.0.105](https://github.com/dtolnay/anyhow)
 - [displaydoc 0.2.7](https://github.com/yaahc/displaydoc)
 - [evdev 0.13.2](https://github.com/cmr/evdev)
 - [indoc 2.0.8](https://github.com/dtolnay/indoc)
