@@ -39,4 +39,4 @@ license = "Zlib"
 [[sdl2-sys.clarify.files]]
 path = "SDL/LICENSE.txt"
 license = "Zlib"
-checksum = "9928507f684c1965d07f2b6ef4b4723d5efc2f6b4ab731f743a413c51c319927"
+checksum = "97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127"

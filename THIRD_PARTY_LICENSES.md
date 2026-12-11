@@ -6,7 +6,7 @@ code from the projects below, used under their own licenses. This file is genera
 
 ## Rust crates
 
-- **MIT License** (150 crates)
+- **MIT License** (148 crates)
 - **Unicode License v3** (19 crates)
 - **Apache License 2.0** (8 crates)
 - **zlib License** (4 crates)
@@ -1217,7 +1217,6 @@ DEALINGS IN THE SOFTWARE.
 ### MIT License
 
 Used by:
-- [bitflags 1.3.2](https://github.com/bitflags/bitflags)
 - [bitflags 2.13.2](https://github.com/bitflags/bitflags)
 - [log 0.4.35](https://github.com/rust-lang/log)
 - [num-traits 0.2.19](https://github.com/rust-num/num-traits)
@@ -3498,7 +3497,6 @@ Used by:
 - [evdev 0.13.2](https://github.com/cmr/evdev)
 - [indoc 2.0.8](https://github.com/dtolnay/indoc)
 - [itoa 1.0.19](https://github.com/dtolnay/itoa)
-- [lazy_static 1.5.1](https://github.com/rust-lang-nursery/lazy-static.rs)
 - [linux-raw-sys 0.12.1](https://github.com/sunfishcode/linux-raw-sys)
 - [once_cell 1.21.4](https://github.com/matklad/once_cell)
 - [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2)
@@ -3618,7 +3616,7 @@ SOFTWARE.
 ### MIT License
 
 Used by:
-- [sdl2 0.37.0](https://github.com/Rust-SDL2/rust-sdl2)
+- [sdl2 0.39.0](https://github.com/Rust-SDL2/rust-sdl2)
 - [sdl3 0.23.0](https://github.com/vhspace/sdl3-rs)
 
 ```
@@ -4674,10 +4672,10 @@ freely, subject to the following restrictions:
 ### zlib License
 
 Used by:
-- [sdl2-sys 0.37.0](https://github.com/rust-sdl2/rust-sdl2)
+- [sdl2-sys 0.39.0](https://github.com/rust-sdl2/rust-sdl2)
 
 ```
-Copyright (C) 1997-2023 Sam Lantinga <slouken@libsdl.org>
+Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
   
 This software is provided 'as-is', without any express or implied
 warranty.  In no event will the authors be held liable for any damages
