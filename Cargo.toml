@@ -31,7 +31,7 @@ static-sdl2 = ["controller-sdl2", "sdl2/bundled", "sdl2/static-link"]
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-dirs = "5"
+dirs = "7"
 anyhow = "1"
 ureq = { version = "2", features = ["json", "native-certs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico", "bmp", "gif"] }
