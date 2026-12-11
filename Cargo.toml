@@ -28,7 +28,7 @@ controller-sdl2 = ["dep:sdl2"]
 static-sdl2 = ["controller-sdl2", "sdl2/bundled", "sdl2/static-link"]
 
 [dependencies]
-ratatui = "0.29"
+ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "5"

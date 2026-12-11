@@ -2,6 +2,12 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Updated ratatui, the library that draws the screens, to 0.30. This also updates `lru`, a
+  library it uses, past a low-severity advisory (GHSA-rhfx-m35p-ff5j) that play_killer wasn't
+  affected by. The screens look the same.
+
 ## [1.0.0]
 
 - **On-screen keyboard** for every text box when you use a controller (A types, B deletes,
