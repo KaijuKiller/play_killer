@@ -1,6 +1,6 @@
 # Maintainer: kaijukiller
 pkgname=play_killer
-pkgver=1.0.1
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Terminal game & application launcher for Windows programs via Wine and Proton"
 arch=('x86_64' 'aarch64')

@@ -3,7 +3,7 @@
 # if the project publishes there. The source package is packaging/arch/PKGBUILD.
 pkgname=play_killer-bin
 _name=play_killer
-pkgver=1.0.1
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Terminal game & application launcher for Windows programs via Wine and Proton (prebuilt)"
 arch=('x86_64' 'aarch64')

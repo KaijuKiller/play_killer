@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0]
 
 - **winetricks is built in.** Installing runtimes (Visual C++, DirectX, .NET…) no longer needs
   a winetricks package: play_killer includes winetricks 20260125 and uses it unless your

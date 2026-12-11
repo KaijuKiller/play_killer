@@ -1,6 +1,6 @@
 [package]
 name = "play_killer"
-version = "1.0.1"
+version = "1.1.0"
 authors = ["kaijukiller"]
 edition = "2021"
 rust-version = "1.93"
