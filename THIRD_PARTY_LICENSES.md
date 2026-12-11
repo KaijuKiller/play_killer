@@ -3221,7 +3221,7 @@ SOFTWARE.
 ### MIT License
 
 Used by:
-- [play_killer 1.0.0](https://github.com/KaijuKiller/play_killer)
+- [play_killer 1.0.1](https://github.com/KaijuKiller/play_killer)
 
 ```
 MIT License

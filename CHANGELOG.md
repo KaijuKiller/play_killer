@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.1]
 
 - Updated ratatui, the library that draws the screens, to 0.30. This also updates `lru`, a
   library it uses, past a low-severity advisory (GHSA-rhfx-m35p-ff5j) that play_killer wasn't
