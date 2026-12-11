@@ -35,7 +35,7 @@ dirs = "5"
 anyhow = "1"
 ureq = { version = "2", features = ["json", "native-certs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico", "bmp", "gif"] }
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate64", "lzma", "xz"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["util", "ppmd", "deflate"] }
