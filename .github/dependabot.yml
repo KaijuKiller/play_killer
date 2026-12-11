@@ -1,0 +1,20 @@
+# Dependabot opens pull requests when the Rust crates or GitHub Actions used here have updates.
+# Security fixes come as soon as they're published; other updates are grouped once a week.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      rust-crates:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
