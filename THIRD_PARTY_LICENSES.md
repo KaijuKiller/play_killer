@@ -3619,7 +3619,7 @@ SOFTWARE.
 
 Used by:
 - [sdl2 0.37.0](https://github.com/Rust-SDL2/rust-sdl2)
-- [sdl3 0.22.1](https://github.com/vhspace/sdl3-rs)
+- [sdl3 0.23.0](https://github.com/vhspace/sdl3-rs)
 
 ```
 The MIT License (MIT)

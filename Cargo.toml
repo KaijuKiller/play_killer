@@ -42,7 +42,7 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = ["util",
 tar = "0.4"
 xz2 = { version = "0.1", features = ["static"] }
 sdl2 = { version = "0.37", optional = true }
-sdl3 = { version = "0.22", optional = true }
+sdl3 = { version = "0.23", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = "0.13.2"
 libc = "0.2"
