@@ -64,7 +64,12 @@ jobs:
   distros:
     name: Build with the system SDL3 on ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      # opensuse/tumbleweed declares no PATH, so once a step adds to it (rust-toolchain adds
+      # ~/.cargo/bin) the runner can't find bash. Give every image the usual PATH.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     strategy:
       fail-fast: false
       matrix:
