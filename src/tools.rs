@@ -1,6 +1,7 @@
 //! Gamescope, MangoHud and GameMode: programs a game can be started through, switched on per
 //! game on its options page. They wrap the launch command the way Steam's launch options
-//! (`gamemoderun gamescope -f -- mangohud %command%`) do.
+//! (`gamemoderun gamescope -f -- mangohud %command%`) do. A memory limit runs the game in a
+//! systemd scope with a RAM ceiling, outside the rest.
 
 use crate::diagnose::Problem;
 use crate::distro::{self, Pkg};
@@ -19,6 +20,21 @@ pub struct Tools {
     pub gamescope: bool,
     /// Gamescope's options (empty: `-f`, full screen at the display's size).
     pub gamescope_args: String,
+    /// RAM the game may use, in GB (0: no limit). Past it the system moves the game's memory
+    /// to swap; with no swap left, only the game is stopped, never the desktop.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub memory_limit_gb: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Whether the user's systemd instance is there to start scopes (systemd-run --user).
+pub fn user_systemd() -> bool {
+    which("systemd-run").is_some()
+        && std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|d| PathBuf::from(d).join("systemd/private").exists())
 }
 
 /// One of the tools.
@@ -90,7 +106,15 @@ impl Tools {
     }
 
     pub fn any(&self) -> bool {
-        Tool::ALL.iter().any(|t| self.on(*t))
+        Tool::ALL.iter().any(|t| self.on(*t)) || self.memory_limit_gb > 0
+    }
+
+    /// The memory limit in words, for the options page and the log.
+    pub fn memory_limit(&self) -> String {
+        match self.memory_limit_gb {
+            0 => "no limit".to_string(),
+            n => format!("{n} GB"),
+        }
     }
 
     /// Gamescope's options as typed, or the default.
@@ -106,6 +130,23 @@ impl Tools {
     /// a Flatpak app gets MangoHud through `MANGOHUD=1` and the Flatpak extension instead.
     pub fn prefix(&self, flatpak: bool) -> Vec<String> {
         let mut v = Vec::new();
+        if self.memory_limit_gb > 0 {
+            // A scope runs the command as the same process (play_killer still waits on it),
+            // in its own cgroup with the ceiling.
+            v.extend(
+                [
+                    "systemd-run",
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "-p",
+                ]
+                .map(String::from),
+            );
+            v.push(format!("MemoryMax={}G", self.memory_limit_gb));
+            v.push("--".to_string());
+        }
         if self.gamemode {
             v.push("gamemoderun".to_string());
         }
@@ -142,6 +183,13 @@ impl Tools {
                     ),
                 ));
             }
+        }
+        if self.memory_limit_gb > 0 && !user_systemd() {
+            v.push(Problem::err(
+                "A memory limit is set for this game, but this system can't apply one",
+                "Memory limits need systemd's user session (systemd-run --user). Set the limit \
+                 to 0 on the game's Proton options page to start it without one.",
+            ));
         }
         if self.mangohud && self.gamescope && which("mangoapp").is_none() {
             v.push(Problem::err(
@@ -284,6 +332,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(gs.prefix(false), ["gamescope", "-f", "--"]);
+    }
+
+    #[test]
+    fn memory_limit_wraps_outside_the_rest() {
+        let t = Tools {
+            gamemode: true,
+            memory_limit_gb: 12,
+            ..Default::default()
+        };
+        assert!(t.any());
+        let mut c = Command::new("wine");
+        c.arg("game.exe");
+        assert_eq!(
+            argv(&t.wrap(c)),
+            [
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "-p",
+                "MemoryMax=12G",
+                "--",
+                "gamemoderun",
+                "wine",
+                "game.exe"
+            ]
+        );
+        assert_eq!(t.memory_limit(), "12 GB");
+        assert_eq!(Tools::default().memory_limit(), "no limit");
+        // Left out of the saved library when there's none.
+        let json = serde_json::to_string(&Tools::default()).unwrap();
+        assert!(!json.contains("memory_limit_gb"));
     }
 
     #[test]

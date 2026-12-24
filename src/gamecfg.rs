@@ -80,6 +80,8 @@ pub enum PageRow {
     /// Gamescope, MangoHud or GameMode on or off.
     Tool(crate::tools::Tool),
     GamescopeArgs,
+    /// RAM the game may use (`Tools::memory_limit_gb`).
+    MemoryLimit,
     /// Hide the game from the library's lists, or show it again.
     Hide,
     /// Add (or remove) the game's entry in the desktop's applications menu.
@@ -159,6 +161,9 @@ pub enum GameText {
         index: usize,
     },
     GamescopeArgs {
+        id: String,
+    },
+    MemoryLimit {
         id: String,
     },
 }
@@ -527,6 +532,11 @@ impl App {
                 g.tools.gamescope_args(),
                 GameText::GamescopeArgs { id },
             ),
+            PageRow::MemoryLimit => self.text_modal(
+                "Memory limit in GB (0: no limit)",
+                g.tools.memory_limit_gb.to_string(),
+                GameText::MemoryLimit { id },
+            ),
             PageRow::Env(i) => self.entry_text(PageRow::Env(i)),
             PageRow::AddEnv => self.text_modal(
                 "New variable (NAME=value)",
@@ -852,6 +862,31 @@ impl App {
                     v
                 };
                 self.save_library();
+            }
+            GameText::MemoryLimit { ref id } => {
+                let v = value.trim().trim_end_matches(['G', 'g', 'B', 'b']).trim();
+                let gb = match v {
+                    "" => 0,
+                    v => match v.parse::<u32>() {
+                        Ok(n) if n <= 4096 => n,
+                        _ => {
+                            self.toast("Type a whole number of GB, or 0 for no limit", true);
+                            return again(t, value);
+                        }
+                    },
+                };
+                let g = self.library.get_mut(id)?;
+                g.tools.memory_limit_gb = gb;
+                let name = g.name.clone();
+                self.save_library();
+                self.toast(
+                    if gb == 0 {
+                        format!("{name}: no memory limit")
+                    } else {
+                        format!("{name} may use {gb} GB of RAM")
+                    },
+                    false,
+                );
             }
             GameText::Env { id, index } => {
                 let v = value.trim();
@@ -1519,6 +1554,7 @@ fn tool_rows(g: &Game, v: &mut Vec<PageRow>) {
     if g.tools.gamescope {
         v.push(PageRow::GamescopeArgs);
     }
+    v.push(PageRow::MemoryLimit);
     v.push(PageRow::Section("Library & shortcuts"));
     v.extend([
         PageRow::Hide,

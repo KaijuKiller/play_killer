@@ -1862,6 +1862,15 @@ fn draw_game_page(f: &mut Frame, app: &mut App, body: Rect) {
                 Span::styled(g.tools.gamescope_args(), Style::new().fg(t.white)),
                 Span::styled("  (Enter to change)", dim),
             ],
+            PageRow::MemoryLimit => vec![
+                Span::raw("Memory limit"),
+                Span::styled("  ", dim),
+                Span::styled(g.tools.memory_limit(), Style::new().fg(t.white)),
+                Span::styled(
+                    "  RAM this game may use; past it, swap (Enter to change)",
+                    dim,
+                ),
+            ],
             PageRow::Winecfg => vec![
                 Span::raw("Run winecfg"),
                 Span::styled(

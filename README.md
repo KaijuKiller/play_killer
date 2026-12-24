@@ -385,6 +385,7 @@ Two buttons on a game's page open its settings. **[ ]** (LB / RB on a controller
 - **GameMode** (`gamemoderun`): asks the system for full CPU/GPU performance while you play.
 - **MangoHud**: an overlay with the frame rate, frame times and CPU/GPU load. A Flatpak app gets it through the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension instead of the `mangohud` program.
 - **Gamescope**: runs the game in its own compositor, for scaling, frame limits or HDR. **Gamescope options** are `-f` (full screen) unless you change them, e.g. `-f -W 2560 -H 1440 -r 60`. With MangoHud also on, the overlay runs inside Gamescope (`--mangoapp`).
+- **Memory limit**: the most RAM the game may use, in GB (0, the default, is no limit). Past it the system moves the game's memory to swap; if there's no swap left, only the game is stopped, never the desktop. It runs the game in a systemd scope (`systemd-run --user --scope -p MemoryMax=…`), so it needs systemd's user session, which nearly every desktop has. A limit can only take memory away: an installer that runs out of virtual memory needs more swap instead (on Windows, a bigger page file).
 
 They apply to the game and its launch options, not to installers, winecfg or other tools. The game's log shows the full command.
 

@@ -2864,15 +2864,15 @@ impl App {
         }
         if !installer && g.tools.any() {
             cmd = g.tools.wrap(cmd);
-            env_notes.push(format!(
-                "started through {}",
-                crate::tools::Tool::ALL
-                    .iter()
-                    .filter(|t| g.tools.on(**t))
-                    .map(|t| t.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            let mut through: Vec<String> = crate::tools::Tool::ALL
+                .iter()
+                .filter(|t| g.tools.on(**t))
+                .map(|t| t.name().to_string())
+                .collect();
+            if g.tools.memory_limit_gb > 0 {
+                through.push(format!("a {} memory limit", g.tools.memory_limit()));
+            }
+            env_notes.push(format!("started through {}", through.join(", ")));
         }
         {
             use std::io::Write;
@@ -7194,6 +7194,20 @@ exit 0
         goto(&mut app, gamescope);
         app.dispatch(Action::Select);
         assert!(!app.page_rows().contains(&PageRow::GamescopeArgs));
+        // A memory limit: typed in GB, 0 or empty for none; nonsense is refused.
+        goto(&mut app, PageRow::MemoryLimit);
+        app.dispatch(Action::Select);
+        app.dispatch(Action::ClearLine);
+        type_text(&mut app, "12");
+        assert_eq!(app.library.get("m").unwrap().tools.memory_limit_gb, 12);
+        goto(&mut app, PageRow::MemoryLimit);
+        app.dispatch(Action::Select);
+        app.dispatch(Action::ClearLine);
+        type_text(&mut app, "lots");
+        assert_eq!(app.library.get("m").unwrap().tools.memory_limit_gb, 12);
+        app.dispatch(Action::ClearLine);
+        type_text(&mut app, "0");
+        assert_eq!(app.library.get("m").unwrap().tools.memory_limit_gb, 0);
         goto(&mut app, PageRow::AddEnv);
         app.dispatch(Action::Select);
         type_text(&mut app, "1BAD=x");

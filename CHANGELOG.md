@@ -2,6 +2,13 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Memory limit per game.** Proton options › Performance & overlay › *Memory limit* caps the
+  RAM a game may use, in GB. Past it the game's memory goes to swap, and with no swap left only
+  the game is stopped, so a runaway game can't freeze the desktop. Uses a systemd user scope
+  (`MemoryMax`); the game's log says when a limit applies.
+
 ## [1.1.0]
 
 - **winetricks is built in.** Installing runtimes (Visual C++, DirectX, .NET…) no longer needs
