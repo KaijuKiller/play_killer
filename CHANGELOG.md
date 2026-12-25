@@ -2,7 +2,7 @@
 
 All notable changes to play_killer. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0]
 
 - **Memory limit per game.** Proton options › Performance & overlay › *Memory limit* caps the
   RAM a game may use, in GB. Past it the game's memory goes to swap, and with no swap left only
